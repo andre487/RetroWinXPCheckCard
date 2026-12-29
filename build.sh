@@ -78,7 +78,7 @@ if [[ $mode == licensed ]]; then
             fi
             sleep 1
         done
-        echo "Dr.Web не подтвердил обновление баз. Проверьте лицензию и сеть." >&2
+        echo "Dr.Web database update not confirmed. Check the license and network." >&2
         exit 1
     ' < "$key"
     volumes+=(-v "$volume:/updated:ro,nocopy,Z")
@@ -87,4 +87,4 @@ mkdir -p "$out"
 podman run --rm -i --network none --arch 386 "${volumes[@]}" \
     -v "$PWD/$out:/out:Z" localhost/retront bash /pack.sh "$mode" "$swap" "$count" < "$key"
 ln -fT "$out/retro.img" out/latest.img
-echo "Образ готов: $PWD/out/latest.img ($out/retro.img)"
+echo "Image ready: $PWD/out/latest.img ($out/retro.img)"

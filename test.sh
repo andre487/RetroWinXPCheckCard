@@ -1,11 +1,10 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")"
-for script in *.sh drweb-scan drweb-bootscan install-drweb; do
+for script in *.sh install-drweb; do
     bash -n "$script"
 done
 python3 -B -m unittest discover -v
-./test-drweb-scan.sh
 expect_usage() {
     local message
     if message=$(./build.sh "$@" 2>&1); then exit 1; fi

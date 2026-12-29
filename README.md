@@ -356,6 +356,8 @@ free -h
 
 ### Scan with av-scan
 
+Use `av-scan --help` for all options. The same command handles both engines.
+
 Pass a file or directory. By default, the standard profile runs without
 requesting updates. ClamAV runs first, followed by Dr.Web if installed.
 This avoids loading the resident Dr.Web engine before ClamAV. The helper
@@ -382,7 +384,7 @@ can fill `/tmp`. These settings apply only to `av-scan`.
 
 Use `--engine both` to require both scanners. The `quick`, `standard` and
 `full` profiles use the recursive scan options below. The helper requests
-no curing or deletion. Use `drweb-bootscan` separately for boot records.
+no curing or deletion. Use `av-scan --boot` for boot records.
 
 With `--update`, each scan is preceded by `freshclam` or `drweb-ctl update`.
 An update failure skips that engine and lets the next one run. Dr.Web
@@ -448,7 +450,7 @@ install-drweb
 systemctl status drweb-configd --no-pager
 ```
 
-The installer adds the repository and scan helpers, enables the service
+The installer adds the repository, installs Dr.Web, enables the service
 and starts it on the running system. Changes persist on the USB drive.
 Activate a license separately as described below. If the repository is
 unreachable, check the network and run `install-drweb` again.
@@ -505,32 +507,19 @@ drweb-ctl license
 drweb-ctl baseinfo
 ```
 
-### Dr.Web helpers
-
-Both commands become available when Dr.Web is installed. For files, specify a path and
-choose one profile. The default is `standard`. Scans recurse into directories.
-For boot records, pass a device or explicitly choose `ALL` for all drives.
-Curing is disabled. Both helpers return the Dr.Web exit code.
-
-```sh
-drweb-scan "$DIR" quick
-drweb-scan "$DIR"
-drweb-scan "$DIR" full
-drweb-bootscan /dev/sda
-```
-
 ### Boot records
 
 Check `lsblk -o NAME,TYPE,SIZE,MODEL,TRAN,FSTYPE,MOUNTPOINTS`. Here
 `/dev/sda` is the internal MBR disk and `/dev/sda1` its NTFS partition.
 Confirm the device is the intended disk before scanning.
 
-Dr.Web has a dedicated boot record scanner. These commands disable curing.
-Use `drweb-ctl bootscan ALL --Cure No` for all disks including the USB drive.
+The `--boot` mode requires Dr.Web and disables curing. It accepts `--update`
+and `--no-log`. File profiles do not apply.
+Use `av-scan --boot ALL` for all disks including the USB drive.
 
 ```sh
-drweb-ctl bootscan /dev/sda --Cure No
-drweb-ctl bootscan /dev/sda1 --Cure No
+av-scan --boot /dev/sda
+av-scan --boot /dev/sda1
 ```
 
 ClamAV 1.4.6 lacks a dedicated boot scanner. On disks with 512-byte sectors,
@@ -547,7 +536,7 @@ dd if=/dev/sda1 bs=512 count=1 | clamscan -
 
 ### Recursive directory scans
 
-Choose one profile per scanner. These commands report findings without
+The native commands below show how `av-scan` implements each profile. These commands report findings without
 deleting or curing files. Quick scans reduce coverage. Full scans raise
 limits and may take considerable time and swap. Some files may still
 remain unpacked or unexamined.

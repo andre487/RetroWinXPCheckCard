@@ -30,15 +30,15 @@ class SmartTest(unittest.TestCase):
         self.assertEqual(self.poll([(active, 0), (disk(10), 0), (disk(11), 0)]), 0)
 
     def test_stale_success(self):
-        with self.assertRaisesRegex(SystemExit, "не подтверждён"):
+        with self.assertRaisesRegex(SystemExit, "unconfirmed"):
             self.poll([(disk(10), 0)] * 6)
 
     def test_wrong_kind(self):
-        with self.assertRaisesRegex(SystemExit, "не подтверждён"):
+        with self.assertRaisesRegex(SystemExit, "unconfirmed"):
             self.poll([(disk(11), 0)] * 6, "long")
 
     def test_aborted(self):
-        with self.assertRaisesRegex(SystemExit, "прерван"):
+        with self.assertRaisesRegex(SystemExit, "aborted"):
             self.poll([(disk(11, 0x20), 0)])
 
     def test_read_failure(self):

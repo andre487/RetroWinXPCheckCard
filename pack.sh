@@ -67,12 +67,12 @@ for i in {1..475}; do
             expected=$(((swap * 1024 - 4) * parts))
             actual=$(sed -n 's/.*Adding \([0-9]*\)k swap on .*/\1/p' serial.log | awk '{sum += $1} END {print sum+0}')
             if (( actual != expected )); then
-                echo "Ожидалось $expected КиБ активной подкачки. Сообщения ядра:" >&2
+                echo "Expected $expected KiB of active swap. Kernel messages follow." >&2
                 grep -i swap serial.log >&2 || true
                 break
             fi
         fi
-        echo "Проверка загрузки пройдена. Останавливаю QEMU."
+        echo "Boot check passed. Stopping QEMU."
         kill "$pid" || true
         wait "$pid" || true
         mv disk /out/retro.img

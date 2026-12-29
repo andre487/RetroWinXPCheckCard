@@ -20,7 +20,6 @@ export DEBIAN_FRONTEND=noninteractive
 apt-get "${ca[@]}" update --error-on=any
 apt-get "${ca[@]}" install -y --no-install-recommends drweb-ctl drweb-bases drweb-update
 command -v drweb-ctl
-install -m755 /usr/local/lib/retront/drweb-{scan,bootscan} /usr/local/bin/
 systemctl enable drweb-configd.service
 if [[ -d /run/systemd/system ]]; then
     systemctl start drweb-configd.service

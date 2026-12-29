@@ -1,7 +1,0 @@
-#!/bin/bash
-set -eu
-if (( $# != 1 )) || [[ $1 != ALL && ( $1 != /dev/* || ! -b $1 ) ]]; then
-    echo "Usage: drweb-bootscan /dev/DEVICE|ALL" >&2
-    exit 2
-fi
-exec drweb-ctl bootscan "$1" --Cure No

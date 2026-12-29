@@ -1,7 +1,7 @@
 set -eu
 if ! [[ $SECOND_LAYOUT =~ ^[a-z]{2,3}$ && $SECOND_LAYOUT != us ]] ||
    ! grep -qE "^[[:space:]]+$SECOND_LAYOUT[[:space:]]" <(sed -n '/^! layout$/,/^! variant$/p' /usr/share/X11/xkb/rules/base.lst); then
-    echo "Неизвестная вторая раскладка XKB: $SECOND_LAYOUT" >&2
+    echo "Unknown secondary XKB layout: $SECOND_LAYOUT" >&2
     exit 1
 fi
 sed -i 's/^CODESET=.*/CODESET="Uni2"/;s/^FONTFACE=.*/FONTFACE="TerminusBold"/;s/^FONTSIZE=.*/FONTSIZE="10x20"/' /etc/default/console-setup

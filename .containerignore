@@ -7,7 +7,5 @@
 !grub.cfg
 !console.sh
 !smart_check.py
-!drweb-scan
-!drweb-bootscan
 !av_scan.py
 !install-drweb

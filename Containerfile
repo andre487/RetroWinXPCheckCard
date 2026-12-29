@@ -17,7 +17,6 @@ RUN DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::https::CaInfo=/host-ca in
 ARG IPW2100=0
 ARG DRWEB=0
 COPY install-drweb /usr/local/bin/
-COPY drweb-scan drweb-bootscan /usr/local/lib/retront/
 COPY setup.sh /
 RUN bash /setup.sh
 ARG SECOND_LAYOUT=ru

@@ -9,7 +9,7 @@ import av_scan
 
 
 class AntivirusTest(unittest.TestCase):
-    def scan(self, *args, installed=("clamscan", "drweb-scan"), codes=(0, 0)):
+    def scan(self, *args, installed=("clamscan", "drweb-ctl"), codes=(0, 0)):
         with (
             unittest.mock.patch("sys.argv", ["av-scan", "--no-log", *args]),
             unittest.mock.patch("shutil.which", side_effect=installed.__contains__),
@@ -24,7 +24,7 @@ class AntivirusTest(unittest.TestCase):
         self.assertEqual(status, 0)
         self.assertEqual(commands, [
             ["clamscan", "-ri", path],
-            ["drweb-scan", path, "standard"],
+            ["drweb-ctl", "scan", path],
         ])
 
     def test_quick_clamav_only(self):
@@ -39,12 +39,12 @@ class AntivirusTest(unittest.TestCase):
         self.assertEqual(commands[0], ["freshclam"])
         self.assertIn("--alert-exceeds-max=yes", commands[1])
         self.assertEqual(commands[2], ["drweb-ctl", "update"])
-        self.assertEqual(commands[3][-1], "full")
+        self.assertEqual(commands[3][-1], "16")
 
     def test_failed_update_skips_only_one_engine(self):
         status, commands = self.scan(".", "--update", codes=[1, 0, 0])
         self.assertEqual(status, 2)
-        self.assertEqual([cmd[0] for cmd in commands], ["freshclam", "drweb-ctl", "drweb-scan"])
+        self.assertEqual([cmd[0] for cmd in commands], ["freshclam", "drweb-ctl", "drweb-ctl"])
 
     def test_both_required(self):
         with self.assertRaises(SystemExit):
@@ -57,10 +57,9 @@ class AntivirusTest(unittest.TestCase):
     def test_drweb_only(self):
         status, commands = self.scan(".", "--engine", "drweb", codes=[3])
         self.assertEqual(status, 3)
-        self.assertEqual(commands[0][0], "drweb-scan")
+        self.assertEqual(commands[0][0], "drweb-ctl")
 
     def test_log_and_terminal(self):
-
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory)
             scanner = path / "clamscan"
@@ -72,6 +71,7 @@ class AntivirusTest(unittest.TestCase):
                     env={"PATH": directory}, capture_output=True, text=True,
                 )
                 self.assertEqual(result.returncode, 1)
+                self.assertIn("clamav: scan, exit code 1", result.stdout)
                 self.assertIn("stdout-test", result.stdout)
                 self.assertIn("stderr-test", result.stdout + result.stderr)
                 if flags:
@@ -82,3 +82,30 @@ class AntivirusTest(unittest.TestCase):
                 self.assertEqual(log.stat().st_mode & 0o777, 0o600)
                 self.assertIn("stdout-test\nstderr-test", log.read_text())
                 self.assertIn("Exit code: 1", log.read_text())
+
+    def test_drweb_depth(self):
+        for profile, depth in (("quick", "1"), ("full", "16")):
+            _, commands = self.scan(".", "--engine", "drweb", "--profile", profile)
+            self.assertEqual(commands, [[
+                "drweb-ctl", "scan", str(pathlib.Path.cwd()),
+                "--ArchiveMaxLevel", depth, "--MailMaxLevel", depth,
+                "--ContainerMaxLevel", depth, "--PackerMaxLevel", depth,
+            ]])
+
+    def test_boot(self):
+        _, commands = self.scan("--boot", "ALL", "--update")
+        self.assertEqual(commands, [
+            ["drweb-ctl", "update"],
+            ["drweb-ctl", "bootscan", "ALL", "--Cure", "No"],
+        ])
+        with unittest.mock.patch.object(pathlib.Path, "is_block_device", return_value=True):
+            _, commands = self.scan("--boot", "/dev/sda1")
+            self.assertEqual(commands, [["drweb-ctl", "bootscan", "/dev/sda1", "--Cure", "No"]])
+
+    def test_invalid_boot_requests(self):
+        for args in (("/dev/null",), ("ALL", "--engine", "both"),
+                     ("ALL", "--engine", "clamav"), ("ALL", "--profile", "quick")):
+            with self.assertRaises(SystemExit):
+                self.scan("--boot", *args, codes=[])
+        with self.assertRaises(SystemExit):
+            self.scan("--boot", "ALL", installed=["clamscan"], codes=[])
