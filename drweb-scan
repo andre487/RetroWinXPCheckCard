@@ -1,0 +1,15 @@
+#!/bin/bash
+set -eu
+if (( $# < 1 || $# > 2 )) || [[ ! -d $1 && ! -f $1 ]]; then
+    echo "Usage: drweb-scan PATH [quick|standard|full]" >&2
+    exit 2
+fi
+path=$(realpath -e -- "$1")
+case ${2:-standard} in
+    quick) depth=1 ;;
+    standard) exec drweb-ctl scan "$path" ;;
+    full) depth=16 ;;
+    *) echo "Expected quick, standard or full" >&2; exit 2 ;;
+esac
+exec drweb-ctl scan "$path" --ArchiveMaxLevel "$depth" --MailMaxLevel "$depth" \
+    --ContainerMaxLevel "$depth" --PackerMaxLevel "$depth"

@@ -1,0 +1,28 @@
+#!/bin/bash
+set -euo pipefail
+if (( EUID != 0 || $# != 0 )); then
+    echo "Run install-drweb as root without arguments." >&2
+    exit 2
+fi
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+ca=()
+if [[ -f /host-ca ]]; then
+    ca=(-o Acquire::https::CaInfo=/host-ca)
+fi
+/usr/lib/apt/apt-helper "${ca[@]}" download-file \
+    https://repo.drweb.com/drweb/drweb-repo11.1.deb "$tmp/repo.deb" \
+    SHA256:438614788e8e1b08306114391d58e60ce2dbcb2079c0a1835c142d9dad108a10
+dpkg-deb -x "$tmp/repo.deb" "$tmp/repo"
+install -Dm644 "$tmp/repo/opt/drweb.com/share/drweb-repo/drweb.gpg" /etc/apt/keyrings/drweb.gpg
+echo 'deb [signed-by=/etc/apt/keyrings/drweb.gpg] https://repo.drweb.com/drweb/debian 11.1 non-free' > /etc/apt/sources.list.d/drweb.list
+export DEBIAN_FRONTEND=noninteractive
+apt-get "${ca[@]}" update --error-on=any
+apt-get "${ca[@]}" install -y --no-install-recommends drweb-ctl drweb-bases drweb-update
+command -v drweb-ctl
+install -m755 /usr/local/lib/retront/drweb-{scan,bootscan} /usr/local/bin/
+systemctl enable drweb-configd.service
+if [[ -d /run/systemd/system ]]; then
+    systemctl start drweb-configd.service
+    echo 'Check your license with drweb-ctl license, then run drweb-ctl update.'
+fi

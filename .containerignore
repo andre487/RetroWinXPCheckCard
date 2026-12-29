@@ -1,0 +1,13 @@
+*
+!Containerfile
+!setup.sh
+!pack.sh
+!host-ca
+!mount-nt.py
+!grub.cfg
+!console.sh
+!smart_check.py
+!drweb-scan
+!drweb-bootscan
+!av_scan.py
+!install-drweb

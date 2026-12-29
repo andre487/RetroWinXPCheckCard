@@ -1,0 +1,6 @@
+/out/
+host-ca
+/secrets/
+*.img
+*.run
+*.key
