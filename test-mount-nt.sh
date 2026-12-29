@@ -34,16 +34,23 @@ if command -v drweb-ctl; then
         systemctl is-active --quiet drweb-configd && exit 1
     done
 fi
+# Capture cure requests without changing files or requiring a license.
+printf '%s\n' '#!/bin/sh' 'echo "$@" > /tmp/drweb-args' > /tmp/drweb-ctl
+chmod +x /tmp/drweb-ctl
 mount-nt
 for p in sda1 sda2; do
     mountpoint "/mnt/nt/$p"
     if touch "/mnt/nt/$p/test"; then exit 1; fi
 done
+if PATH="/tmp:$PATH" av-scan /mnt/nt/sda2 --cure --no-log; then exit 1; fi
+test ! -e /tmp/drweb-args
 umount /mnt/nt/sda1 /mnt/nt/sda2
 mount-nt --rw /dev/sda2
 if mountpoint -q /mnt/nt/sda1; then exit 1; fi
 mountpoint /mnt/nt/sda2
 touch /mnt/nt/sda2/test
+PATH="/tmp:$PATH" av-scan /mnt/nt/sda2/test --cure --no-log
+grep -Fx 'scan /mnt/nt/sda2/test --OnKnownVirus CURE --OnIncurable REPORT' /tmp/drweb-args
 umount /mnt/nt/sda2
 for i in {1..30}; do
     if ip -4 addr | grep 'inet 10.0.2.'; then

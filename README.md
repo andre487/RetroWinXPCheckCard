@@ -172,7 +172,7 @@ for p in /mnt/nt/*; do mountpoint -q "$p" && umount "$p"; done
 Use `mount-nt /dev/sda1` for one partition. **Without a device name,
 `--rw` enables writes on all selected partitions.** Check `lsblk -f` and
 shut Windows down fully before enabling writes. Keep disks read-only for
-virus scans. Both modes disable automatic NTFS journal recovery.
+report-only scans. Both modes disable automatic NTFS journal recovery.
 
 ```sh
 mount-nt --rw /dev/sda1
@@ -383,8 +383,8 @@ terminal output only. Copy important logs before rebooting. Large scans
 can fill `/tmp`. These settings apply only to `av-scan`.
 
 Use `--engine both` to require both scanners. The `quick`, `standard` and
-`full` profiles use the recursive scan options below. The helper requests
-no curing or deletion. Use `av-scan --boot` for boot records.
+`full` profiles use the recursive scan options below. By default the helper
+requests no curing or deletion. Use `av-scan --boot` for boot records.
 
 With `--update`, each scan is preceded by `freshclam` or `drweb-ctl update`.
 An update failure skips that engine and lets the next one run. Dr.Web
@@ -392,6 +392,27 @@ requires a license. The summary lists individual command exit codes.
 An update failure returns 2. Otherwise one scanner retains its exit code.
 With two scanners, both must return 0 for success, or the helper returns 1.
 Read each report and check object counts to distinguish detections from errors.
+
+### File repair with Dr.Web
+
+Scan read-only first and back up important data. **Repair can change files,
+including system files.** Shut Windows down fully and check `lsblk -f`.
+If the partition is mounted read-only, run `umount /mnt/nt/sda1` first.
+Replace `sda1` with the intended partition.
+
+```sh
+mount-nt --rw /dev/sda1 && av-scan /mnt/nt/sda1 --cure
+umount /mnt/nt/sda1
+```
+
+`--rw` only grants write access. Repair requires the separate `--cure` flag.
+Target one mounted NTFS partition or a file or directory on it. The parent
+`/mnt/nt`, nested mounts and `--boot` are unsupported.
+
+With `--cure`, only Dr.Web runs by default. It attempts to cure known viruses
+and reports incurable files without removing or quarantining them. Use
+`--engine both` to run a report-only ClamAV scan first. Review the report
+and rescan read-only afterwards.
 
 ### When to stop Dr.Web
 
@@ -500,7 +521,7 @@ unset serial
 
 For a trial, run `drweb-ctl license --GetDemo` instead. Check the license
 and database date. Run `drweb-ctl update` when online. Confirm that NTFS
-mounts are read-only before scanning.
+mounts are read-only for the initial scan.
 
 ```sh
 drweb-ctl license

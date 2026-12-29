@@ -1,6 +1,7 @@
 #!/usr/bin/python3
 import argparse
 import contextlib
+import json
 import pathlib
 import shlex
 import shutil
@@ -43,8 +44,27 @@ def run(command, log):
         return 127
 
 
+def writable_ntfs(path):
+    # ntfs-3g appears as fuseblk. Verify the underlying filesystem as well.
+    try:
+        mounts = subprocess.check_output([
+            "findmnt", "-J", "-R", "-o", "TARGET,SOURCE,FSTYPE,OPTIONS", "-T", path
+        ])
+        mount, = json.loads(mounts)["filesystems"]
+        root = pathlib.Path(mount["target"])
+        if (root.parent != pathlib.Path("/mnt/nt") or not pathlib.Path(path).is_relative_to(root)
+                or mount.get("children") or "rw" not in mount["options"].split(",")
+                or mount["fstype"] not in ("fuseblk", "ntfs3", "ntfs")):
+            return False
+        return subprocess.check_output([
+            "blkid", "-p", "-s", "TYPE", "-o", "value", "--", mount["source"]
+        ]).strip() == b"ntfs"
+    except (OSError, subprocess.CalledProcessError, ValueError, KeyError, TypeError):
+        return False
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Scan files or boot records without curing or deleting data")
+    parser = argparse.ArgumentParser(allow_abbrev=False, description="Scan files or boot records. Report only by default.")
     parser.add_argument("path", help="File, directory or boot scan target")
     parser.add_argument(
         "--engine", choices=["auto", "clamav", "drweb", "both"], default="auto",
@@ -53,9 +73,15 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--profile", choices=CLAMAV, help="File scan profile (default: standard)")
     mode.add_argument("--boot", action="store_true", help="Scan boot records with Dr.Web on /dev/DEVICE or ALL")
+    parser.add_argument("--cure", action="store_true", help="Let Dr.Web repair infected files on one writable NTFS mount")
     parser.add_argument("--update", action="store_true", help="Update databases before scanning")
     parser.add_argument("--no-log", action="store_true", help="Do not save logs in /tmp")
     args = parser.parse_args()
+    if args.cure:
+        if args.boot or args.engine == "clamav":
+            parser.error("--cure requires a Dr.Web file scan")
+        if args.engine == "auto":
+            args.engine = "drweb"
     target = pathlib.Path(args.path)
     if args.boot:
         if args.engine not in ("auto", "drweb"):
@@ -80,6 +106,8 @@ def main():
             depth = "1" if profile == "quick" else "16"
             for kind in ("Archive", "Mail", "Container", "Packer"):
                 jobs["drweb"].extend([f"--{kind}MaxLevel", depth])
+        if args.cure:
+            jobs["drweb"].extend(["--OnKnownVirus", "CURE", "--OnIncurable", "REPORT"])
     selected = []
     for name, scan in jobs.items():
         if args.engine not in ("auto", "both", name):
@@ -90,6 +118,8 @@ def main():
             parser.error(f"{name} is not installed")
     if not selected:
         parser.error("No antivirus scanners available")
+    if args.cure and not writable_ntfs(path):
+        parser.error("--cure requires one writable NTFS partition under /mnt/nt. Check mount-nt --rw")
 
     results = {}
     update_failed = False
@@ -108,6 +138,10 @@ def main():
                     update_failed = True
                     results[name] = ("update failed, scan skipped", code)
                     continue
+            if args.cure and name == "drweb":
+                if not writable_ntfs(path):
+                    parser.error("Cannot confirm writable NTFS mount. Cure cancelled")
+                print(f"Dr.Web may modify infected files under {path}", flush=True)
             results[name] = ("scan", run(scan, log))
 
     for name, (step, code) in results.items():

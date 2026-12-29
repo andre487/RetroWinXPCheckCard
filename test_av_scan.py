@@ -1,3 +1,4 @@
+import json
 import pathlib
 import subprocess
 import sys
@@ -109,3 +110,48 @@ class AntivirusTest(unittest.TestCase):
                 self.scan("--boot", *args, codes=[])
         with self.assertRaises(SystemExit):
             self.scan("--boot", "ALL", installed=["clamscan"], codes=[])
+
+    def test_cure_drweb_only(self):
+        with unittest.mock.patch("av_scan.writable_ntfs", return_value=True):
+            _, commands = self.scan(".", "--cure")
+            self.assertEqual(commands, [[
+                "drweb-ctl", "scan", str(pathlib.Path.cwd()),
+                "--OnKnownVirus", "CURE", "--OnIncurable", "REPORT",
+            ]])
+            _, commands = self.scan(".", "--engine", "both", "--cure")
+            self.assertEqual(commands[0], ["clamscan", "-ri", str(pathlib.Path.cwd())])
+            self.assertIn("CURE", commands[1])
+
+    def test_cure_requires_writable_mount_and_drweb(self):
+        for extra in ([], ["--engine", "clamav"], ["--boot"]):
+            with self.assertRaises(SystemExit):
+                self.scan(".", "--cure", *extra, codes=[])
+        with self.assertRaises(SystemExit):
+            self.scan(".", "--cure", installed=["clamscan"], codes=[])
+
+    def test_cure_requires_full_flag(self):
+        with unittest.mock.patch("av_scan.writable_ntfs", return_value=True):
+            with self.assertRaises(SystemExit):
+                self.scan(".", "--c")
+
+    def test_cure_rechecks_after_update(self):
+        with unittest.mock.patch("av_scan.writable_ntfs", side_effect=[True, False]):
+            with self.assertRaises(SystemExit):
+                self.scan(".", "--cure", "--update", codes=[0])
+
+    def test_ntfs_mount_guard(self):
+        mount = {
+            "target": "/mnt/nt/sda1", "source": "/dev/sda1",
+            "fstype": "fuseblk", "options": "rw,nosuid",
+        }
+        for changes, signature, allowed in [
+            ({}, b"ntfs", True),
+            ({"options": "ro"}, b"ntfs", False),
+            ({"children": [{}]}, b"ntfs", False),
+            ({"target": "/"}, b"ntfs", False),
+            ({"target": "/mnt/nt/sda10"}, b"ntfs", False),
+            ({}, b"exfat", False),
+        ]:
+            mounts = json.dumps({"filesystems": [mount | changes]})
+            with unittest.mock.patch("subprocess.check_output", side_effect=[mounts, signature]):
+                self.assertEqual(av_scan.writable_ntfs("/mnt/nt/sda1/file"), allowed)
