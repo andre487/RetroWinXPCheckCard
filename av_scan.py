@@ -16,6 +16,12 @@ import tempfile
 import time
 import unicodedata
 
+ARCHIVES = tuple(
+    b".zip .zipx .7z .rar .cab .arj .ace .lha .lzh .tar .gz .tgz .bz2 .tbz .tbz2 "
+    b".xz .txz .zst .tzst .lz .lzma .lz4 .z .jar .war .ear .apk .rpm .deb .cpio .iso .wim".split()
+)
+DEPTH = {"quick": 1, "standard": 2, "full": 3}
+
 CLAMAV = {
     "quick": ["--scan-archive=no", "--max-filesize=16M"],
     "standard": [],
@@ -64,11 +70,11 @@ def draw(rows, status, previous):
     return len(lines)
 
 
-def scan_output(stream, engine, log, tail, remember=None):
+def scan_output(stream, engine, log, tail, remember=None, total=0):
     live = sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb"
     suffix = b": OK" if engine == "clamav" else b" - Ok"
     start = next_report = time.monotonic()
-    clean = previous = 0
+    clean = previous = done = 0
     last = ""
     pending = b""
     finished = False
@@ -86,17 +92,28 @@ def scan_output(stream, engine, log, tail, remember=None):
             lines = complete.splitlines()
             for line in lines:
                 tail.append(line)
-                if line.startswith(b"/") and line.endswith(suffix):
-                    clean += 1
+                if not line.startswith(b"/"):
+                    continue
+                ok = line.endswith(suffix)
+                if ok:
                     raw = line[:-len(suffix)]
+                    clean += 1
                     last = raw.decode(errors="replace")
-                    if remember:
-                        remember(raw)
-                elif remember and engine == "clamav" and line.endswith(b": Empty file"):
-                    remember(line.removesuffix(b": Empty file"))
+                elif engine == "clamav" and line.endswith(b": Empty file"):
+                    raw = line.removesuffix(b": Empty file")
+                    ok = True
+                elif engine == "clamav" and line.endswith(b" FOUND"):
+                    raw = line.rpartition(b": ")[0]
+                elif engine == "drweb" and b" - " in line:
+                    raw = line.rpartition(b" - ")[0]
+                else:
+                    continue
+                if remember and remember(raw, ok):
+                    done += 1
         now = time.monotonic()
         if now >= next_report or finished:
-            status = f"[{engine} {int(now - start)}s] OK: {clean}"
+            progress = f"{done}/{total} ({100 * done // total}%) " if total else ""
+            status = f"[{engine} {int(now - start)}s] {progress}OK: {clean}"
             if live:
                 previous = draw(tail, status, previous)
             else:
@@ -123,7 +140,7 @@ def print_report(name, tail):
             print(display_text(line, len(line) * 2))
 
 
-def run(command, log, tail=None, batch=None, remember=None):
+def run(command, log, tail=None, batch=None, remember=None, total=0):
     header = "+ " + shlex.join(command)
     print(header, flush=True)
     try:
@@ -134,7 +151,7 @@ def run(command, log, tail=None, batch=None, remember=None):
         with subprocess.Popen(command, stdin=batch, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
             if tail is not None:
                 engine = "clamav" if command[0] == "clamscan" else "drweb"
-                scan_output(proc.stdout, engine, log, tail, remember)
+                scan_output(proc.stdout, engine, log, tail, remember, total)
             else:
                 while chunk := proc.stdout.read1(65536):
                     emit(chunk, log)
@@ -212,7 +229,7 @@ def inventory(db, target, file_list, state):
     db.execute("""CREATE TABLE IF NOT EXISTS clean (
         path BLOB, volume BLOB, engine TEXT, profile TEXT, stamp TEXT,
         PRIMARY KEY(path, volume, engine, profile)) WITHOUT ROWID""")
-    db.execute("CREATE TEMP TABLE files (path BLOB PRIMARY KEY, volume BLOB, stamp TEXT) WITHOUT ROWID")
+    db.execute("CREATE TEMP TABLE files (path BLOB PRIMARY KEY, volume BLOB, stamp TEXT, queued TEXT) WITHOUT ROWID")
     volumes = {}
     print("Indexing files...", flush=True)
     for path in files(target, file_list, state):
@@ -224,7 +241,7 @@ def inventory(db, target, file_list, state):
             raise ValueError(f"Unsupported line break in path: {path!r}")
         if info.st_dev not in volumes:
             volumes[info.st_dev] = volume_id(path, info.st_dev)
-        db.execute("INSERT OR IGNORE INTO files VALUES (?, ?, ?)",
+        db.execute("INSERT OR IGNORE INTO files VALUES (?, ?, ?, NULL)",
                    (raw, volumes[info.st_dev], metadata(info)))
     total = db.execute("SELECT count(*) FROM files").fetchone()[0]
     if file_list and not total:
@@ -233,49 +250,87 @@ def inventory(db, target, file_list, state):
     return total
 
 
+def drweb_path(db, reported):
+    # Labels vary by engine version. Match the longest known path, including
+    # completed files so duplicate reports cannot spill over to a shorter name.
+    while reported:
+        if db.execute("SELECT 1 FROM files WHERE path=?", (reported,)).fetchone():
+            return reported
+        parts = reported.rsplit(None, 1)
+        if len(parts) != 2 or b"/" in parts[1]:
+            return None
+        reported = parts[0]
+
+
 def scan_files(db, total, name, profile, command, log, tail):
     scope = (name, profile)
     separator = b"\n" if name == "clamav" else b"\0"
+    reasons = collections.Counter()
     with tempfile.TemporaryFile() as batch:
-        count = 0
-        for path, in db.execute("""
-            SELECT path FROM files AS f WHERE NOT EXISTS (
-                SELECT 1 FROM clean AS c WHERE c.path=f.path AND c.volume=f.volume
-                AND c.engine=? AND c.profile=? AND c.stamp=f.stamp)
-        """, scope):
+        for path, volume, depth in db.execute("""
+            SELECT f.path, f.volume, (
+                SELECT max(CASE WHEN c.stamp != f.stamp THEN 0
+                    WHEN c.profile='full' THEN 3 WHEN c.profile='standard' THEN 2 ELSE 1 END)
+                FROM clean AS c WHERE c.path=f.path AND c.volume=f.volume AND c.engine=?
+            ) FROM files AS f
+        """, (name,)):
+            if depth is None:
+                reasons["no record"] += 1
+            elif depth == 0:
+                reasons["metadata changed"] += 1
+            elif depth < DEPTH[profile] and path.lower().endswith(ARCHIVES):
+                reasons["deeper archive check"] += 1
+            else:
+                continue
+            if depth is not None:
+                db.execute("DELETE FROM clean WHERE path=? AND volume=? AND engine=?",
+                           (path, volume, name))
+            db.execute("UPDATE files SET queued=? WHERE path=?", (name, path))
             batch.write(path + separator)
-            count += 1
-        print(f"{name}: selected {count}, cached {total - count}", flush=True)
+        db.commit()
+        count = sum(reasons.values())
+        details = ", ".join(f"{key}: {value}" for key, value in reasons.items())
+        message = f"{name}: selected {count}, cached {total - count} (profile: {profile}) {details}"
+        emit((message.rstrip() + "\n").encode(), log)
         if not count:
             return "no files selected", 0
 
         saved = 0
 
-        def remember(path):
+        def remember(path, ok=True):
             nonlocal saved
-            row = db.execute("SELECT volume, stamp FROM files WHERE path=?", (path,)).fetchone()
-            if not row:
-                return
+            if name == "drweb":
+                path = drweb_path(db, path)
+                if path is None:
+                    return False
+            row = db.execute(
+                "UPDATE files SET queued=NULL WHERE path=? AND queued=? RETURNING volume, stamp",
+                (path, name),
+            ).fetchone()
+            if not row or not ok:
+                return bool(row)
             volume, stamp = row
             try:
                 info = os.lstat(path)
             except OSError:
-                return
+                return True
             if metadata(info) == stamp:
                 db.execute("INSERT OR REPLACE INTO clean VALUES (?, ?, ?, ?, ?)",
                            (path, volume, *scope, stamp))
                 saved += 1
                 if saved % 1000 == 0:
                     db.commit()
+            return True
 
         batch.seek(0)
         try:
-            code = run(command, log, tail, batch, remember)
+            code = run(command, log, tail, batch, remember, count)
         except KeyboardInterrupt:
             db.commit()
             print(f"\nInterrupted. Saved {saved} confirmed results for {name}.", file=sys.stderr)
             raise
         db.commit()
+        emit(f"{name}: saved {saved}/{count} clean results\n".encode(), log)
         return "scan", code
 
 
@@ -283,6 +338,7 @@ def main():
     parser = argparse.ArgumentParser(
         allow_abbrev=False,
         description="Scan files or boot records. Skip unchanged files indefinitely by default. "
+                    "Only known archive extensions are revisited on profile upgrades. "
                     "Use --strict after signature updates.",
     )
     selection = parser.add_mutually_exclusive_group()
@@ -360,11 +416,12 @@ def main():
         try:
             total = inventory(db, target, args.file_list, state)
             if args.strict or args.file_list or args.cure:
-                # Invalidate both queues before the first scanner can be interrupted.
+                flag = "--strict" if args.strict else "--file-list" if args.file_list else "--cure"
+                print(f"Forced scan ({flag}): ignoring cached results.", flush=True)
                 db.executemany("""
-                    DELETE FROM clean WHERE engine=? AND profile=?
+                    DELETE FROM clean WHERE engine=?
                     AND (path, volume) IN (SELECT path, volume FROM files)
-                """, [(name, profile) for name in selected])
+                """, [(name,) for name in selected])
                 db.commit()
         except ValueError as error:
             parser.error(str(error))
