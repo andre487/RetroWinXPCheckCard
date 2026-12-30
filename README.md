@@ -7,7 +7,7 @@ Debian 12 i386 with a non-PAE 686 kernel, legacy BIOS, MBR and GRUB 2
 for i386-pc. The ext4 system runs directly from USB and saves changes.
 Run `mount-nt` to mount NTFS partitions on demand. It skips FAT and BitLocker.
 
-**The first console logs in as root automatically.** Anyone with the USB
+**Local consoles tty1–tty6 log in as root automatically.** Anyone with the USB
 drive can read its files, including the Dr.Web key if present.
 
 ## Prebuilt image
@@ -268,6 +268,17 @@ Run `mc` directly on the Linux console. Press Tab to switch panels and F10
 to quit. GPM starts automatically and uses `/dev/input/mice`. Check
 `systemctl status gpm` if the mouse or TrackPoint does not respond.
 Use `mc -d` to disable mouse handling for that session.
+
+Leave a scan running in tmux on tty1. Press `Alt+F2` and run `mc` directly
+on tty2 for mouse support. Return with `Alt+F1`. Use `Alt+F1` through
+`Alt+F6` to switch consoles without interrupting the scan.
+
+On the Linux console, clicks inside tmux may select text instead of
+activating MC controls. Setting `mouse on` alone does not connect tmux
+to GPM. Exit MC and run `tty` to check for a local console (`/dev/tty2`)
+or a pseudo-terminal (`/dev/pts/…`). If clicks fail on a local console,
+try `systemctl restart gpm && mc` and check the mouse handlers with
+`grep -E 'Name=|Handlers=' /proc/bus/input/devices`.
 
 ### Long scans in tmux
 
