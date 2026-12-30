@@ -466,6 +466,8 @@ av-scan "$DIR" --engine drweb --profile full --update
 av-scan "$DIR" --no-log
 ```
 
+From the repository root, run `./demo-av-scan.sh` to preview both scanners' output in about ten seconds using simulated data. No antivirus is required.
+
 In an interactive terminal, `av-scan` refreshes up to eight lines of scanner
 output below the elapsed time and `OK` count. Long lines are clipped.
 The count can stay at zero while databases load. With redirected output
