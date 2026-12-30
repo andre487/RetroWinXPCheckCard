@@ -5,15 +5,16 @@ English · [Русский](README.ru.md)
 A bootable USB toolkit for diagnosing older Windows NT family PCs. It runs
 Debian 12 i386 with a non-PAE 686 kernel, legacy BIOS, MBR and GRUB 2
 for i386-pc. The ext4 system runs directly from USB and saves changes.
-The NTFS helper skips FAT and BitLocker volumes.
+Run `mount-nt` to mount NTFS partitions on demand. It skips FAT and BitLocker.
 
 **The first console logs in as root automatically.** Anyone with the USB
-drive can read its files, including the Dr.Web license.
+drive can read its files, including the Dr.Web key if present.
 
 ## Prebuilt image
 
-Download `retront.img.xz` and `SHA256SUMS` from a published release into
-an empty directory. Verify and decompress the archive before writing.
+If a suitable [release](https://github.com/andre487/RetroWinXPCheckCard/releases)
+is available, download `retront.img.xz` and `SHA256SUMS` into an empty directory.
+Otherwise, skip to Build. Verify and decompress the archive before writing.
 
 ```sh
 sha256sum -c SHA256SUMS && xz -dk retront.img.xz
@@ -27,28 +28,44 @@ Dr.Web. For Intel firmware, build locally after accepting Intel's terms.
 ## Build
 
 Use x86 Linux with 32-bit executable support, Bash, rootless Podman,
-internet access and about 15 GiB of free space. Run one of the following
-builds from the project root.
+a CA bundle at `/etc/ssl/certs/ca-certificates.crt`, internet access and
+roughly 15 GiB of free space. Run commands from the project root.
+
+To build the latest version from a clean checkout, update your local
+`main` and check the commit. The script builds from the working tree,
+including local edits. It does not update Git.
+
+```sh
+git switch main
+git pull --ff-only
+git status -sb
+git log -1 --oneline
+```
 
 - For Intel PRO/Wireless 2100 firmware, add `--accept-ipw-license` after
   accepting [Intel's terms](https://packages.debian.org/bookworm/firmware-ipw2x00).
-  Configure Wi-Fi manually. Radeon firmware and wireless-regdb are included.
-- The keyboard starts in US English. The second layout defaults to Russian.
-  Use `--second-layout ua` for Ukrainian or `--second-layout de` for German.
-  Use a two- or three-letter XKB code from the `! layout` section of
-  `/usr/share/X11/xkb/rules/base.lst` on Debian 12. Variants are unsupported.
-  The Uni2 font covers Latin, Cyrillic and Greek. Other scripts may lack glyphs.
+  The flag installs firmware. Wi-Fi is unconfigured and the image omits
+  `iw` and `wpa_supplicant`. Use Ethernet for updates. Radeon firmware and
+  wireless-regdb are included by default.
+- The keyboard starts in US English (`us`). The second layout defaults to Russian
+  (`ru`). Use `--second-layout ua` for Ukrainian or `--second-layout de` for German.
+  Choose a two- or three-letter lowercase XKB code other than `us` from the
+  `! layout` section of `/usr/share/X11/xkb/rules/base.lst` on Debian 12.
+  Variants are unsupported. The Uni2 font covers Latin, Cyrillic and Greek.
+  Other scripts may lack glyphs.
 
 Each build runs `freshclam` against the `retront-clamav` Podman volume.
-The first build downloads the databases. Later builds check for updates
+The first build downloads the databases from the selected mirror. Later builds check for updates
 and reuse cached files. Update failures stop the build. The image includes
 `main`, `daily` and `bytecode` for offline scans.
 
-The default mirror is `database.clamav.net`. Use `--clamav-mirror HOST`
+The default `freshclam` mirror is `database.clamav.net`. Use `--clamav-mirror HOST`
 to select an HTTPS mirror for both builds and future updates on the USB.
 Supply only the hostname, without a scheme, port or path.
 
 ### Build examples
+
+Choose one build.
 
 ThinkPad with Intel firmware (after accepting the terms), two swap
 partitions and a Dr.Web license
@@ -64,7 +81,7 @@ Minimal build with the default mirror
 ./build.sh
 ```
 
-Dr.Web CLI with the databases shipped in the vendor's Debian package.
+Use `--drweb` alone for the CLI and databases shipped in the vendor's Debian package.
 The image goes to `out/drweb/retro.img`.
 
 ```sh
@@ -81,17 +98,20 @@ Git and the container build context exclude `secrets/`.
 **Keep `out/drweb-licensed/retro.img` private. It contains the unencrypted
 license.** The script passes the key over stdin after building the container.
 The image and its `/etc/opt/drweb.com/drweb32.key` both have mode `0600`.
-A temporary container uses the license to update Dr.Web online. The build
-stops if `drweb-ctl baseinfo` cannot confirm success within three minutes.
+A temporary container uses the license to update Dr.Web online. The script
+checks for an update timestamp and confirmation from `drweb-ctl baseinfo`
+up to 180 times with one-second pauses. Failure stops the build.
 Image packaging runs offline.
 
 QEMU boots the USB image with 768 MiB of RAM and checks for a login prompt.
 `out/latest.img` is a hard link to the last successful build. It uses no
-extra image space, survives a rename of the original and includes the same
-license if present. Move the previous image for your chosen variant before
-rebuilding. To refresh packages, add `--no-cache` after `podman build` in the `build` array in `build.sh`. The script itself does not accept that flag.
+extra image space, survives a rename of the original and retains the original data.
+A licensed image exposes the same key through `out/latest.img`. Move the previous image for your chosen variant before
+rebuilding. To refresh packages, add `--no-cache` after `podman build` in
+the `build` array in `build.sh`. The script itself does not accept that flag.
 
-A build without Dr.Web writes `out/retro.img`.
+A build without Dr.Web writes `out/retro.img`. Updating the checkout leaves
+`out/latest.img` unchanged until another build succeeds.
 
 ### Swap
 
@@ -127,21 +147,38 @@ seconds. Use the arrow keys and Enter to choose another entry.
 | Entry | When to use it |
 |---|---|
 | Retro NT - Linux | Normal startup |
-| Linux - disable ACPI | If ACPI initialization hangs, `acpi=off` disables ACPI power management |
-| Linux - disable I/O APIC | For interrupt problems, `noapic` disables the I/O APIC |
-| Linux - basic video | If the screen goes black, `nomodeset` disables kernel mode setting |
+| Linux - disable ACPI (acpi=off) | If ACPI initialization hangs, `acpi=off` disables ACPI power management |
+| Linux - disable I/O APIC (noapic) | For interrupt problems, `noapic` disables the I/O APIC |
+| Linux - basic video (nomodeset) | If the screen goes black, `nomodeset` disables kernel mode setting |
 | Memtest86+ - RAM test | Test memory without starting Linux. Press Esc to exit |
 
-For a one-time change, select Linux, press E, edit the `linux` line and
+For a one-time change, select Linux, press `e`, edit the `linux` line and
 press Ctrl+X to boot. Esc cancels. Use `poweroff` to shut down Linux.
 
 GRUB occupies the MBR and the gap before the first partition. GRUB reads
 `/boot/grub/grub.cfg`, the kernel and initrd from the first ext4 partition.
 For permanent changes, edit `grub.cfg` before building.
 
+## Check the installed tools after boot
+
+Current builds include ClamAV, Hard Disk Sentinel and four project commands.
+Verify them on the USB system, especially if it was written earlier.
+
+```sh
+command -v hdsentinel smart-check mount-nt av-scan install-drweb clamscan freshclam
+av-scan --help
+smart-check --help
+command -v drweb-ctl
+swapon --show
+```
+
+Without Dr.Web, `command -v drweb-ctl` prints nothing. If `hdsentinel`
+is missing or `av-scan` lacks progress reports, check the build version.
+`install-drweb` installs only Dr.Web.
+
 ## Console and Bash
 
-Press **Alt+Shift** to switch between US English and the second layout.
+The keyboard starts in US English. Press **Alt+Shift** to switch between US English and the second layout.
 The framebuffer console uses Terminus Bold 10×20. VGA text mode may retain
 the standard font size.
 
@@ -155,8 +192,10 @@ a command out of history.
 
 `mount-nt` mounts all internal NTFS partitions read-only, excluding USB,
 removable drives and the system drive. Each partition gets its own directory,
-such as `/mnt/nt/sda1`. An existing mount or error produces a warning and
-a nonzero exit status. The helper still processes the remaining partitions.
+such as `/mnt/nt/sda1`. The helper refuses a busy or symlinked base directory.
+It skips already mounted partitions and unsafe or nonempty mount points,
+continues after individual mount failures and returns a nonzero status
+if any selected partition failed or no eligible partitions were found.
 
 ```sh
 mount-nt
@@ -192,7 +231,7 @@ memtester 256M 1
 stress-ng --cpu 1 --timeout 60s --verify
 ```
 
-Pipe long output through `less`. Press `/` to search and `q` to quit.
+Append `| less` to page through long output. Press `/` to search and `q` to quit.
 Use `vim` or `nano` to edit files and `file` to identify file types. Read offline
 manuals with `man smartctl`, `man ip` or `man less`.
 Some tools preinstalled in Debian slim lack manual pages. Try `lsblk --help`
@@ -225,8 +264,8 @@ already reports read errors. Do not add `-w` or `-n`.
 
 ### Long scans in tmux
 
-Run `tmux new -s scan` and start the scan inside the session. Press Ctrl+B,
-release both keys, then press D to detach. The scan keeps running.
+Run `tmux new -s scan` and start the scan inside the session. Press `Ctrl+B`,
+release both keys, then press `D` to detach. The scan keeps running.
 Use `tmux attach -t scan` to return and `tmux ls` to list sessions.
 Sessions end on reboot.
 
@@ -238,14 +277,63 @@ Use the whole disk. No filesystem mount is needed.
 
 ### Quick health overview
 
-Run `hdsentinel` to inspect detected drives. The compact `hdsentinel -solid`
-output lists device, temperature, health percentage, power-on hours, model,
-serial number and size. The percentage is a software estimate. Even 100%
-cannot guarantee a healthy drive.
+Start with an overview of all drives.
 
-The image includes [Hard Disk Sentinel for Linux](https://www.hdsentinel.com/hard_disk_sentinel_linux.php)
-0.19b for x86. The build verifies the vendor archive against a pinned SHA-256.
-Use `smart-check` for individual drive details and self-tests.
+```sh
+hdsentinel
+```
+
+For a compact table, run `hdsentinel -solid`. Check the drive model and size.
+The health percentage is an estimate. Even 100% cannot guarantee a healthy drive.
+
+For a single drive, replace `/dev/sda` with its device name. This command
+reads the current status without starting a self-test.
+
+```sh
+smart-check /dev/sda
+```
+
+The summary shows SMART health, temperature, power-on hours, key counters
+and the last test. A `!` marks nonzero counters. Consider the drive model
+and changes over time.
+
+Read the assessment and suggested action at the end of the summary.
+
+| Result | What to do |
+|---|---|
+| OK | No warning signs found in the available data |
+| WARNING | Check the reason. Back up first for sector problems. Check cabling for rising CRC counts |
+| CRITICAL | Postpone stress tests and prioritize data recovery |
+| UNKNOWN | Data is incomplete or the test was interrupted. Check the log |
+| TESTING | Wait for the running self-test to finish |
+
+### Advanced diagnostics
+
+#### Self-tests with automatic monitoring
+
+Connect AC power and avoid suspend. Start with the short test.
+The extended test can take hours.
+
+```sh
+smart-check /dev/sda short
+```
+
+Once the short test finishes, run the extended test if needed.
+
+```sh
+smart-check /dev/sda long
+```
+
+The helper polls every 10 seconds. It refuses to overlap an active test and
+waits for a changed log with a matching test type. If the drive stops reporting a remaining percentage
+and six consecutive polls find no matching result, the result is unconfirmed. The total
+timeout is twice the drive estimate plus 10 minutes (24 h 10 min without
+an estimate). Ctrl+C stops polling. The drive may continue testing.
+Only `OK` returns zero for a status check. The helper refuses to start
+a test if SMART reports failure or ATA test status or the standard log
+is unavailable.
+
+#### smartctl attributes and logs
 
 ```sh
 lsblk -d -o NAME,SIZE,MODEL,TRAN
@@ -271,45 +359,12 @@ by vendor. Track changes on the same drive.
 | Typical ATA attribute | What to check |
 |---|---|
 | 5 `Reallocated_Sector_Ct` | Remapped sectors. Watch for increases. |
+| 187 `Reported_Uncorrect` | The disk reported uncorrectable errors. Back up your data. |
 | 197 `Current_Pending_Sector` | Unstable sectors awaiting another read or remapping. Back up data first. |
 | 198 `Offline_Uncorrectable` | Uncorrectable sectors found during offline checks. Review the test log. |
 | 199 `UDMA_CRC_Error_Count` | Interface errors. If increasing, inspect the connector and cable. |
 
-### The smart-check helper
-
-The first command reads the current status. The other commands start
-a short or extended test. Choose one.
-
-```sh
-smart-check /dev/sda
-smart-check /dev/sda short
-smart-check /dev/sda long
-```
-
-The summary shows SMART health, temperature, power-on hours, key counters
-and the last test. A `!` marks nonzero counters. Consider the drive model
-and changes over time.
-
-Read the assessment and suggested action at the end of the summary.
-
-| Result | What to do |
-|---|---|
-| OK | No warning signs found in the available data |
-| WARNING | Check the reason. Back up first for sector problems. Check cabling for rising CRC counts |
-| CRITICAL | Postpone stress tests and prioritize data recovery |
-| UNKNOWN | Data is incomplete or the test was interrupted. Check the log |
-| TESTING | Wait for the running self-test to finish |
-
-The helper polls every 10 seconds. It refuses to overlap an active test and
-waits for a changed log with a matching test type. If progress stops and
-the log stays unchanged for a minute, the result is unconfirmed. The total
-timeout is twice the drive estimate plus 10 minutes (24 h 10 min without
-an estimate). Ctrl+C stops polling. The drive may continue testing.
-Warnings, errors and unconfirmed results produce a nonzero exit status.
-
-### Run and verify a self-test
-
-Connect AC power and avoid suspend. Start with the short background test.
+#### Manual self-tests with smartctl
 
 ```sh
 smartctl -t short /dev/sda
@@ -334,10 +389,13 @@ Use `smartctl -X /dev/sda` to abort a running background test.
 
 For details, run `man smartctl` or read [smartctl(8)](https://manpages.debian.org/bookworm/smartmontools/smartctl.8.en.html).
 
+The image includes [Hard Disk Sentinel for Linux](https://www.hdsentinel.com/hard_disk_sentinel_linux.php)
+0.19b for x86. The build verifies the vendor archive against a pinned SHA-256.
+
 ## Ethernet
 
 When you connect the cable, systemd-networkd and systemd-resolved configure
-IPv4 and DNS via DHCP. Substitute your interface name in the examples.
+IPv4 and DNS via DHCP on Ethernet interfaces named `en*` or `eth*`. Substitute your interface name in the examples.
 If `ip -br link` shows no Ethernet interface, check PCI and the kernel log.
 
 ```sh
@@ -354,7 +412,7 @@ Match firmware errors to the driver and PCI address of the wired adapter.
 
 ## Antivirus
 
-Run one scanner at a time. For file scans, mount the disk read-only and
+Run one scanner at a time. For an initial scan, run `mount-nt` without `--rw` and
 confirm the mount. Set `DIR` in the current shell to the directory to scan.
 
 ```sh
@@ -363,7 +421,7 @@ findmnt /mnt/nt/sda1
 DIR=/mnt/nt/sda1
 ```
 
-Use `DIR=/mnt/nt` to scan all mounts under that directory. Boot record scans need
+Set `DIR=/mnt/nt` to scan all mounts under `/mnt/nt`. Boot record scans need
 no mounts. For updates, connect Ethernet and check connectivity and time.
 
 ```sh
@@ -376,7 +434,7 @@ date
 df -h /
 ```
 
-[ClamAV](https://docs.clamav.net/) recommends at least 3 GiB with the
+[ClamAV](https://docs.clamav.net/Introduction.html) recommends at least 3 GiB with the
 standard databases. With 768 MiB, even updates may exhaust memory.
 Adding swap with `--swap-mib` slows scans and wears the USB drive.
 The i386 address space limit still applies.
@@ -388,15 +446,16 @@ free -h
 
 ### Scan with av-scan
 
-Use `av-scan --help` for all options. The same command handles both engines.
+Use `av-scan --help` for all options. Both engines use `av-scan`.
 
-Pass a file or directory. By default, the standard profile runs without
-requesting updates. ClamAV runs first, followed by Dr.Web if installed.
-This avoids loading the resident Dr.Web engine before ClamAV. The helper
-leaves services alone. If you stopped Dr.Web manually, run
-`systemctl start drweb-configd` before using it.
+Pass a file or directory. The defaults `--profile standard` and `--engine auto`
+run available scanners in sequence, ClamAV first and then Dr.Web.
+Pre-scan updates are opt-in. Detection checks for executables, without
+checking licenses or service status. An already loaded Dr.Web engine can
+still consume memory. The helper leaves services alone. If you stopped
+Dr.Web, run `systemctl start drweb-configd` before using it.
 
-Choose one command. The first checks all partitions mounted by `mount-nt`.
+Choose one command. The first scans `/mnt/nt` and requires at least one mounted subdirectory.
 The others use the `DIR` variable set above.
 
 ```sh
@@ -408,7 +467,7 @@ av-scan "$DIR" --no-log
 ```
 
 During file scans, `av-scan` shows the engine number and reports elapsed
-time, the number of OK responses and the last clean path about every five
+time, the number of `OK` responses and the last clean path about every five
 seconds. The count can stay at zero while databases load. This is not a
 completion percentage. Use the scanner's final totals. Findings and errors
 appear as received. Dr.Web logs retain individual clean paths. ClamAV logs
@@ -427,7 +486,7 @@ requests no curing or deletion. Use `av-scan --boot` for boot records.
 
 With `--update`, each scan is preceded by `freshclam` or `drweb-ctl update`.
 An update failure skips that engine and lets the next one run. Dr.Web
-requires a license. The summary lists individual command exit codes.
+requires a license. The summary shows the scan exit code per engine, or the failed update code.
 An update failure returns 2. Otherwise one scanner retains its exit code.
 With two scanners, both must return 0 for success, or the helper returns 1.
 Read each report and check object counts to distinguish detections from errors.
@@ -445,7 +504,8 @@ umount /mnt/nt/sda1
 ```
 
 `--rw` only grants write access. Repair requires the separate `--cure` flag.
-Target one mounted NTFS partition or a file or directory on it. The parent
+Target a single writable NTFS mount directly under `/mnt/nt`, or a file
+or directory on it. The helper checks the mount again just before repair. The parent
 `/mnt/nt`, nested mounts and `--boot` are unsupported.
 
 With `--cure`, only Dr.Web runs by default. It attempts to cure known viruses
@@ -456,7 +516,7 @@ and rescan read-only afterwards.
 ### When to stop Dr.Web
 
 Leave automatic startup enabled. After the last Dr.Web scan, wait for all
-scans and updates to finish. Stop the service before running ClamAV or
+scans and updates to finish. Stop the service before running ClamAV alone or
 `memtester` to release the engine's memory.
 
 ```sh
@@ -515,7 +575,7 @@ and starts it on the running system. Changes persist on the USB drive.
 Activate a license separately as described below. If the repository is
 unreachable, check the network and run `install-drweb` again.
 
-With `--drweb`, APT installs `drweb-ctl`, `drweb-bases` and `drweb-update`
+Both `--drweb` and `install-drweb` use APT to install `drweb-ctl`, `drweb-bases` and `drweb-update`
 from the signed Dr.Web 11.1 i386 repository. No GUI is required. The script
 checks the SHA-256 digest of a temporary [DEB](https://repo.drweb.com/drweb/drweb-repo11.1.deb)
 before extracting the signing key. A changed file stops the build.
@@ -574,7 +634,7 @@ Check `lsblk -o NAME,TYPE,SIZE,MODEL,TRAN,FSTYPE,MOUNTPOINTS`. Here
 Confirm the device is the intended disk before scanning.
 
 The `--boot` mode requires Dr.Web and disables curing. It accepts `--update`
-and `--no-log`. File profiles do not apply.
+and `--no-log`. It rejects `--profile`, `--cure`, `--engine clamav` and `--engine both`.
 Use `av-scan --boot ALL` for all disks including the USB drive.
 
 ```sh
@@ -582,7 +642,7 @@ av-scan --boot /dev/sda
 av-scan --boot /dev/sda1
 ```
 
-ClamAV 1.4.6 lacks a dedicated boot scanner. On disks with 512-byte sectors,
+ClamAV 1.4.6 has no dedicated `bootscan` command. On disks with 512-byte sectors,
 pipe a copy of the first disk sector (MBR) and partition sector (VBR) to
 the signature scanner. These commands only read the disk. Verify that
 each `dd` read 512 bytes and ClamAV processed the input. This omits the
@@ -648,13 +708,21 @@ and [Debian 12 clamscan manual](https://manpages.debian.org/bookworm/clamav/clam
 
 ## Tests and releases
 
-Run `./test.sh` for offline Bash and Python tests. GitHub Actions runs them
-on pull requests and pushes to `main`. After building, `./test-mount-nt.sh`
-checks NTFS and DHCP in QEMU. The optional `./test-drweb-key.sh` requires a
-Dr.Web build and uses a dummy key.
+Run `./test.sh` for offline Bash and Python tests and syntax checks of
+the shell examples in both guides. The examples are not executed.
+GitHub Actions runs these checks on pull requests and pushes to `main`.
+
+After building, `./test-mount-nt.sh` checks NTFS, DHCP, Hard Disk Sentinel
+startup and repair permissions with a simulated scanner in QEMU.
+The optional `./test-drweb-key.sh` requires a Dr.Web build and uses a dummy key.
 
 To prepare a draft, open **Actions → CI → Run workflow**, select `main`
 and supply a new tag such as `v1.2.3`. After tests, the workflow builds
-using `clamav.jethelix.ru`, checks QEMU boot, NTFS, DHCP and image contents,
-then creates a draft GitHub Release with the archive and checksum.
-Review the draft before publishing it manually.
+using `clamav.jethelix.ru` without Dr.Web or Intel firmware. It checks USB
+boot and swap in QEMU, then runs `./test-mount-nt.sh`.
+
+The `./package-release.sh` script checks the contents of `out/retro.img`,
+including the absence of Dr.Web packages and the license key, and creates
+`out/retront.img.xz` and `out/SHA256SUMS`. The workflow attaches these
+two files to a draft GitHub Release. Review the draft before publishing
+it manually.
