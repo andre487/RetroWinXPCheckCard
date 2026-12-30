@@ -24,7 +24,7 @@ class AntivirusTest(unittest.TestCase):
         path = str(pathlib.Path.cwd())
         self.assertEqual(status, 0)
         self.assertEqual(commands, [
-            ["clamscan", "-ri", path],
+            ["clamscan", "-r", path],
             ["drweb-ctl", "scan", path],
         ])
 
@@ -119,7 +119,7 @@ class AntivirusTest(unittest.TestCase):
                 "--OnKnownVirus", "CURE", "--OnIncurable", "REPORT",
             ]])
             _, commands = self.scan(".", "--engine", "both", "--cure")
-            self.assertEqual(commands[0], ["clamscan", "-ri", str(pathlib.Path.cwd())])
+            self.assertEqual(commands[0], ["clamscan", "-r", str(pathlib.Path.cwd())])
             self.assertIn("CURE", commands[1])
 
     def test_cure_requires_writable_mount_and_drweb(self):
@@ -155,3 +155,24 @@ class AntivirusTest(unittest.TestCase):
             mounts = json.dumps({"filesystems": [mount | changes]})
             with unittest.mock.patch("subprocess.check_output", side_effect=[mounts, signature]):
                 self.assertEqual(av_scan.writable_ntfs("/mnt/nt/sda1/file"), allowed)
+
+    def test_progress_during_silence_and_split_lines(self):
+        for engine, suffix in (("clamav", b": OK"), ("drweb", b" - Ok")):
+            stream = unittest.mock.Mock()
+            stream.read1.side_effect = [
+                b"/first" + suffix + b"\n/sec",
+                b"ond" + suffix + b"\n/bad: Test FOUND\nerror",
+                b"",
+            ]
+            with (
+                unittest.mock.patch("select.select", side_effect=[
+                    ([], [], []), ([stream], [], []), ([stream], [], []), ([stream], [], [])
+                ]),
+                unittest.mock.patch("time.monotonic", side_effect=[0, 0, 5, 5, 6, 6, 7, 7, 8]),
+                unittest.mock.patch("av_scan.emit") as emit,
+            ):
+                av_scan.scan_output(stream, engine, None)
+            output = b"".join(call.args[0] for call in emit.call_args_list)
+            self.assertIn(b"5s] OK: 0", output)
+            self.assertIn(b"OK: 2 | Last OK: '/second'", output)
+            self.assertIn(b"/bad: Test FOUND\nerror\n", output)
