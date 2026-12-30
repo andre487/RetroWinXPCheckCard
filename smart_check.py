@@ -34,31 +34,59 @@ def history(data):
     return data.get("ata_smart_self_test_log", {}).get("standard", {}).get("table", [])
 
 
+def assessment(data, code):
+    passed = data.get("smart_status", {}).get("passed")
+    attrs = {a["id"] for a in data.get("ata_smart_attributes", {}).get("table", [])
+             if a["raw"]["value"]}
+    log = history(data)
+    result = log[0]["status"]["value"] >> 4 if log else None
+    if passed is False or code & 0x18:
+        return "CRITICAL", "Drive health check failed. Recover data before further tests."
+    if result in range(4, 9):
+        return "CRITICAL", "Last drive self-test failed. Back up important files now."
+    if attrs & {187, 197, 198}:
+        return "WARNING", "Possible unreadable data. Back up first and check the error log."
+    if 5 in attrs:
+        return "WARNING", "Sectors were replaced. Back up and watch for a rising count."
+    if code & 0xE0:
+        return "WARNING", "Past errors recorded. Review the disk and self-test logs."
+    if 199 in attrs:
+        return "WARNING", "Transfer errors recorded. Check the cable and connector if the count rises."
+    if passed is None or code:
+        return "UNKNOWN", "Incomplete SMART data. Check smartctl -a for details."
+    if result in (1, 2, 3):
+        return "UNKNOWN", "Last self-test was interrupted. Repeat it when safe."
+    if result == 15 or "remaining_percent" in self_test(data).get("status", {}):
+        return "TESTING", "Self-test in progress. Wait for the final result."
+    if result not in (None, 0):
+        return "UNKNOWN", "Unrecognized self-test status. Check the self-test log."
+    return "OK", "No warning signs in the available SMART data."
+
+
 def summary(data, code):
     passed = data.get("smart_status", {}).get("passed")
     print("Drive:", data.get("model_name", "?"))
     print("SMART:", {True: "PASSED", False: "FAILED"}.get(passed, "unknown"))
     print("Power-on hours:", data.get("power_on_time", {}).get("hours", "?"))
     print("Temperature, °C:", data.get("temperature", {}).get("current", "?"))
-    warning = bool(code) or passed is not True
     for attr in data.get("ata_smart_attributes", {}).get("table", []):
         name = ATTRIBUTES.get(attr["id"])
         if name:
             raw = attr["raw"]["value"]
             print("!" if raw else " ", name, raw)
-            warning |= bool(raw)
     if code & 0x30:
         print("! A SMART attribute reached its threshold now or in the past")
     if code & 0xC0:
         print("! Errors in the drive or self-test log")
     if history(data):
         entry = history(data)[0]
-        warning |= entry["status"]["value"] != 0
         print("Last self-test:", entry["type"]["string"], entry["status"]["string"],
               "power-on hours:", entry["lifetime_hours"])
         if "lba" in entry:
             print("First failing LBA:", entry["lba"])
-    return int(warning)
+    level, advice = assessment(data, code)
+    print(f"[{level}] {advice}")
+    return int(level != "OK")
 
 
 def self_test(data):

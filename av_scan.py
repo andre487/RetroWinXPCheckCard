@@ -3,11 +3,13 @@ import argparse
 import contextlib
 import json
 import pathlib
+import select
 import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 CLAMAV = {
     "quick": ["--scan-archive=no", "--max-filesize=16M"],
@@ -24,20 +26,67 @@ CLAMAV = {
 }
 
 
+def emit(data, log):
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+    if log:
+        log.write(data)
+
+
+def scan_output(stream, engine, log):
+    suffix = b": OK" if engine == "clamav" else b" - Ok"
+    start = time.monotonic()
+    next_report = start + 5
+    clean = reported = 0
+    last = ""
+    pending = b""
+    finished = False
+    while not finished:
+        if select.select([stream], [], [], max(0, next_report - time.monotonic()))[0]:
+            chunk = stream.read1(65536)
+            *lines, pending = (pending + chunk).split(b"\n")
+            for line in lines:
+                if line.startswith(b"/") and line.endswith(suffix):
+                    clean += 1
+                    last = line[:-len(suffix)].decode(errors="replace")
+                    if clean == 1:
+                        next_report = start
+                    if engine == "drweb" and log:
+                        log.write(line + b"\n")
+                else:
+                    emit(line + b"\n", log)
+            if not chunk:
+                if pending:
+                    emit(pending + b"\n", log)
+                finished = True
+        now = time.monotonic()
+        if now >= next_report or (finished and clean != reported):
+            status = f"[{engine} {int(now - start)}s] OK: {clean}"
+            if last:
+                status += f" | Last OK: {last!r}"
+            emit((status + "\n").encode(), log)
+            reported = clean
+            next_report = now + 5
+
+
 def run(command, log):
     header = "+ " + shlex.join(command)
     print(header, flush=True)
     try:
-        if log is None:
+        scanning = command[0] == "clamscan" or command[:2] == ["drweb-ctl", "scan"]
+        if log is None and not scanning:
             return subprocess.run(command).returncode
-        log.write((header + "\n").encode())
+        if log:
+            log.write((header + "\n").encode())
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-            while chunk := proc.stdout.read1(65536):
-                sys.stdout.buffer.write(chunk)
-                sys.stdout.buffer.flush()
-                log.write(chunk)
+            if scanning:
+                scan_output(proc.stdout, "clamav" if command[0] == "clamscan" else "drweb", log)
+            else:
+                while chunk := proc.stdout.read1(65536):
+                    emit(chunk, log)
             code = proc.wait()
-        log.write(f"\nExit code: {code}\n".encode())
+        if log:
+            log.write(f"\nExit code: {code}\n".encode())
         return code
     except OSError as error:
         print(error, file=sys.stderr)
@@ -99,7 +148,7 @@ def main():
         profile = args.profile or "standard"
         # Run ClamAV first because the Dr.Web engine stays resident after scanning.
         jobs = {
-            "clamav": ["clamscan", "-ri", *CLAMAV[profile], path],
+            "clamav": ["clamscan", "-r", *CLAMAV[profile], path],
             "drweb": ["drweb-ctl", "scan", path],
         }
         if profile != "standard":
@@ -123,7 +172,7 @@ def main():
 
     results = {}
     update_failed = False
-    for name in selected:
+    for index, name in enumerate(selected, 1):
         scan = jobs[name]
         output = contextlib.nullcontext() if args.no_log else tempfile.NamedTemporaryFile(
             dir="/tmp", prefix=f"av-scan-{name}-", suffix=".log", delete=False, buffering=0
@@ -131,6 +180,7 @@ def main():
         with output as log:
             if log:
                 print(f"{name}: {log.name}", flush=True)
+            print(f"Engine {index}/{len(selected)}: {name}", flush=True)
             if args.update:
                 update = ["freshclam"] if name == "clamav" else ["drweb-ctl", "update"]
                 code = run(update, log)

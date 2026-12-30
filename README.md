@@ -212,6 +212,17 @@ if `man lsblk` finds no entry.
 | Wired DHCP traffic | `tcpdump -ni enp2s1 -c 10 'udp port 67 or 68'` |
 | LAN throughput | `iperf3 -c 192.168.1.10`, on the other host run `iperf3 -s` |
 
+### Investigating slowdowns
+
+Run `vmstat 2` in a second console. From the second data row onwards,
+`si` and `so` show swap activity and `wa` shows time waiting for I/O.
+If swapping persists, use one scanner at a time.
+
+Run `hdparm -I /dev/sda | less` to inspect ATA capabilities. The read-only
+surface scan `badblocks -sv /dev/sda` can take hours. Back up first,
+unmount partitions and verify the device name. Skip this test if the drive
+already reports read errors. Do not add `-w` or `-n`.
+
 ### Long scans in tmux
 
 Run `tmux new -s scan` and start the scan inside the session. Press Ctrl+B,
@@ -224,6 +235,17 @@ Sessions end on reboot.
 **If the drive clicks, disappears or reports read errors, prioritize recovering the data.**
 Avoid extended tests and antivirus scans until important files are safe.
 Use the whole disk. No filesystem mount is needed.
+
+### Quick health overview
+
+Run `hdsentinel` to inspect detected drives. The compact `hdsentinel -solid`
+output lists device, temperature, health percentage, power-on hours, model,
+serial number and size. The percentage is a software estimate. Even 100%
+cannot guarantee a healthy drive.
+
+The image includes [Hard Disk Sentinel for Linux](https://www.hdsentinel.com/hard_disk_sentinel_linux.php)
+0.19b for x86. The build verifies the vendor archive against a pinned SHA-256.
+Use `smart-check` for individual drive details and self-tests.
 
 ```sh
 lsblk -d -o NAME,SIZE,MODEL,TRAN
@@ -267,6 +289,16 @@ smart-check /dev/sda long
 The summary shows SMART health, temperature, power-on hours, key counters
 and the last test. A `!` marks nonzero counters. Consider the drive model
 and changes over time.
+
+Read the assessment and suggested action at the end of the summary.
+
+| Result | What to do |
+|---|---|
+| OK | No warning signs found in the available data |
+| WARNING | Check the reason. Back up first for sector problems. Check cabling for rising CRC counts |
+| CRITICAL | Postpone stress tests and prioritize data recovery |
+| UNKNOWN | Data is incomplete or the test was interrupted. Check the log |
+| TESTING | Wait for the running self-test to finish |
 
 The helper polls every 10 seconds. It refuses to overlap an active test and
 waits for a changed log with a matching test type. If progress stops and
@@ -374,6 +406,13 @@ av-scan "$DIR" --engine clamav --profile quick
 av-scan "$DIR" --engine drweb --profile full --update
 av-scan "$DIR" --no-log
 ```
+
+During file scans, `av-scan` shows the engine number and reports elapsed
+time, the number of OK responses and the last clean path about every five
+seconds. The count can stay at zero while databases load. This is not a
+completion percentage. Use the scanner's final totals. Findings and errors
+appear as received. Dr.Web logs retain individual clean paths. ClamAV logs
+use periodic summaries for clean files.
 
 Each run prints a separate log path per engine, such as
 `/tmp/av-scan-clamav-*.log` or `/tmp/av-scan-drweb-*.log`. The logs contain
@@ -585,20 +624,20 @@ drweb-ctl scan "$DIR" --ArchiveMaxLevel 16 --MailMaxLevel 16 --ContainerMaxLevel
 
 #### ClamAV
 
-`-r` enables recursion. `-i` limits reports to detections and a summary.
+`-r` enables recursion. Direct `clamscan` calls also print clean files.
 Quick mode disables archive extraction and skips files larger than 16 MiB.
 Full mode raises limits and reports overruns. A `Heuristics.Limits.Exceeded`
 warning alone does not confirm infection.
 
 ```sh
 # Quick
-clamscan -ri --scan-archive=no --max-filesize=16M "$DIR"
+clamscan -r --scan-archive=no --max-filesize=16M "$DIR"
 
 # Standard
-clamscan -ri "$DIR"
+clamscan -r "$DIR"
 
 # Full
-clamscan -ri --max-filesize=200M --max-scansize=800M --max-files=20000 \
+clamscan -r --max-filesize=200M --max-scansize=800M --max-files=20000 \
     --max-recursion=24 --max-dir-recursion=50 --max-scantime=240000 \
     --alert-exceeds-max=yes "$DIR"
 ```

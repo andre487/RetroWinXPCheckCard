@@ -19,9 +19,10 @@ set -ex
 trap 'echo TEST-FAILED' ERR
 export PATH=/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export TERM=linux
-for tool in install-drweb av-scan smart-check man vim less nano tmux htop file fdisk dmidecode lshw sensors lsscsi curl dig traceroute mtr tcpdump iperf3; do
+for tool in install-drweb av-scan smart-check hdsentinel man vim less nano tmux htop file fdisk dmidecode lshw sensors lsscsi curl dig traceroute mtr tcpdump iperf3; do
     command -v "$tool" >/dev/null
 done
+hdsentinel -h | grep 'Hard Disk Sentinel'
 tmux new-session -d -s test
 tmux kill-session -t test
 if command -v drweb-ctl; then

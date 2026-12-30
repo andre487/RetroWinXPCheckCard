@@ -48,3 +48,28 @@ class SmartTest(unittest.TestCase):
         data = disk(10)
         data["ata_smart_attributes"] = {"table": [{"id": 197, "raw": {"value": 1}}]}
         self.assertEqual(smart_check.summary(data, 0), 1)
+
+    def test_health_assessment(self):
+        for data, code, expected in [
+            (disk(10), 0, "OK"),
+            ({}, 0, "UNKNOWN"),
+            (disk(10), 4, "UNKNOWN"),
+            (disk(10), 8, "CRITICAL"),
+            (disk(10), 16, "CRITICAL"),
+            (disk(10), 128, "WARNING"),
+            (disk(10, 0x20), 0, "UNKNOWN"),
+            (disk(10, 0x79), 128, "CRITICAL"),
+            (disk(10, 0xF5), 0, "TESTING"),
+        ]:
+            with self.subTest(data=data, code=code):
+                self.assertEqual(smart_check.assessment(data, code)[0], expected)
+
+    def test_crc_and_pending_are_different(self):
+        data = disk(10)
+        attrs = [{"id": 199, "raw": {"value": 3}}]
+        data["ata_smart_attributes"] = {"table": attrs}
+        self.assertIn("cable", smart_check.assessment(data, 0)[1])
+        attrs.append({"id": 197, "raw": {"value": 1}})
+        self.assertIn("Back up", smart_check.assessment(data, 0)[1])
+        data["smart_status"]["passed"] = False
+        self.assertEqual(smart_check.assessment(data, 0)[0], "CRITICAL")
