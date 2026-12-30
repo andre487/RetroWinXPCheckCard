@@ -238,14 +238,61 @@ Use the whole disk. No filesystem mount is needed.
 
 ### Quick health overview
 
-Run `hdsentinel` to inspect detected drives. The compact `hdsentinel -solid`
-output lists device, temperature, health percentage, power-on hours, model,
-serial number and size. The percentage is a software estimate. Even 100%
-cannot guarantee a healthy drive.
+Start with an overview of all drives.
 
-The image includes [Hard Disk Sentinel for Linux](https://www.hdsentinel.com/hard_disk_sentinel_linux.php)
-0.19b for x86. The build verifies the vendor archive against a pinned SHA-256.
-Use `smart-check` for individual drive details and self-tests.
+```sh
+hdsentinel
+```
+
+For a compact table, run `hdsentinel -solid`. Check the drive model and size.
+The health percentage is an estimate. Even 100% cannot guarantee a healthy drive.
+
+For a single drive, replace `/dev/sda` with its device name. This command
+reads the current status without starting a self-test.
+
+```sh
+smart-check /dev/sda
+```
+
+The summary shows SMART health, temperature, power-on hours, key counters
+and the last test. A `!` marks nonzero counters. Consider the drive model
+and changes over time.
+
+Read the assessment and suggested action at the end of the summary.
+
+| Result | What to do |
+|---|---|
+| OK | No warning signs found in the available data |
+| WARNING | Check the reason. Back up first for sector problems. Check cabling for rising CRC counts |
+| CRITICAL | Postpone stress tests and prioritize data recovery |
+| UNKNOWN | Data is incomplete or the test was interrupted. Check the log |
+| TESTING | Wait for the running self-test to finish |
+
+### Advanced diagnostics
+
+#### Self-tests with automatic monitoring
+
+Connect AC power and avoid suspend. Start with the short test.
+The extended test can take hours.
+
+```sh
+smart-check /dev/sda short
+```
+
+Once the short test finishes, run the extended test if needed.
+
+```sh
+smart-check /dev/sda long
+```
+
+The helper polls every 10 seconds. It refuses to overlap an active test and
+waits for a changed log with a matching test type. If progress stops and
+the log stays unchanged for a minute, the result is unconfirmed. The total
+timeout is twice the drive estimate plus 10 minutes (24 h 10 min without
+an estimate). Ctrl+C stops polling. The drive may continue testing.
+Warnings, errors and unconfirmed results produce a nonzero exit status.
+
+#### smartctl attributes and logs
 
 ```sh
 lsblk -d -o NAME,SIZE,MODEL,TRAN
@@ -275,41 +322,7 @@ by vendor. Track changes on the same drive.
 | 198 `Offline_Uncorrectable` | Uncorrectable sectors found during offline checks. Review the test log. |
 | 199 `UDMA_CRC_Error_Count` | Interface errors. If increasing, inspect the connector and cable. |
 
-### The smart-check helper
-
-The first command reads the current status. The other commands start
-a short or extended test. Choose one.
-
-```sh
-smart-check /dev/sda
-smart-check /dev/sda short
-smart-check /dev/sda long
-```
-
-The summary shows SMART health, temperature, power-on hours, key counters
-and the last test. A `!` marks nonzero counters. Consider the drive model
-and changes over time.
-
-Read the assessment and suggested action at the end of the summary.
-
-| Result | What to do |
-|---|---|
-| OK | No warning signs found in the available data |
-| WARNING | Check the reason. Back up first for sector problems. Check cabling for rising CRC counts |
-| CRITICAL | Postpone stress tests and prioritize data recovery |
-| UNKNOWN | Data is incomplete or the test was interrupted. Check the log |
-| TESTING | Wait for the running self-test to finish |
-
-The helper polls every 10 seconds. It refuses to overlap an active test and
-waits for a changed log with a matching test type. If progress stops and
-the log stays unchanged for a minute, the result is unconfirmed. The total
-timeout is twice the drive estimate plus 10 minutes (24 h 10 min without
-an estimate). Ctrl+C stops polling. The drive may continue testing.
-Warnings, errors and unconfirmed results produce a nonzero exit status.
-
-### Run and verify a self-test
-
-Connect AC power and avoid suspend. Start with the short background test.
+#### Manual self-tests with smartctl
 
 ```sh
 smartctl -t short /dev/sda
@@ -333,6 +346,9 @@ for an extended test. It can take hours. Check the same log afterwards.
 Use `smartctl -X /dev/sda` to abort a running background test.
 
 For details, run `man smartctl` or read [smartctl(8)](https://manpages.debian.org/bookworm/smartmontools/smartctl.8.en.html).
+
+The image includes [Hard Disk Sentinel for Linux](https://www.hdsentinel.com/hard_disk_sentinel_linux.php)
+0.19b for x86. The build verifies the vendor archive against a pinned SHA-256.
 
 ## Ethernet
 
