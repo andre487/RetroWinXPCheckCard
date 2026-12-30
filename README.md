@@ -466,12 +466,17 @@ av-scan "$DIR" --engine drweb --profile full --update
 av-scan "$DIR" --no-log
 ```
 
-During file scans, `av-scan` shows the engine number and reports elapsed
-time, the number of `OK` responses and the last clean path about every five
-seconds. The count can stay at zero while databases load. This is not a
-completion percentage. Use the scanner's final totals. Findings and errors
-appear as received. Dr.Web logs retain individual clean paths. ClamAV logs
-use periodic summaries for clean files.
+From the repository root, run `./demo-av-scan.sh` to preview both scanners' output in about ten seconds using simulated data. No antivirus is required.
+
+In an interactive terminal, `av-scan` refreshes up to eight lines of scanner
+output below the elapsed time and `OK` count. Long lines are clipped.
+The count can stay at zero while databases load. With redirected output
+or `TERM=dumb`, the full stream scrolls with progress every five seconds.
+Both scanners now log clean paths too.
+
+At the end, `av-scan` prints each exit code and native summary, even with
+`--no-log`. It keeps the last 20 lines per scanner in memory. If it cannot
+find the summary there, it shows the last three lines and a warning.
 
 Each run prints a separate log path per engine, such as
 `/tmp/av-scan-clamav-*.log` or `/tmp/av-scan-drweb-*.log`. The logs contain

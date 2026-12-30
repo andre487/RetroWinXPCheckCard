@@ -1,3 +1,5 @@
+import collections
+import io
 import json
 import pathlib
 import subprocess
@@ -75,6 +77,7 @@ class AntivirusTest(unittest.TestCase):
                 self.assertIn("clamav: scan, exit code 1", result.stdout)
                 self.assertIn("stdout-test", result.stdout)
                 self.assertIn("stderr-test", result.stdout + result.stderr)
+                self.assertIn("No standard summary received", result.stdout)
                 if flags:
                     self.assertNotIn("/tmp/av-scan-", result.stdout)
                     continue
@@ -169,10 +172,39 @@ class AntivirusTest(unittest.TestCase):
                     ([], [], []), ([stream], [], []), ([stream], [], []), ([stream], [], [])
                 ]),
                 unittest.mock.patch("time.monotonic", side_effect=[0, 0, 5, 5, 6, 6, 7, 7, 8]),
+                unittest.mock.patch("sys.stdout.isatty", return_value=False),
                 unittest.mock.patch("av_scan.emit") as emit,
             ):
-                av_scan.scan_output(stream, engine, None)
+                av_scan.scan_output(stream, engine, None, collections.deque(maxlen=20))
             output = b"".join(call.args[0] for call in emit.call_args_list)
             self.assertIn(b"5s] OK: 0", output)
             self.assertIn(b"OK: 2 | Last OK: '/second'", output)
             self.assertIn(b"/bad: Test FOUND\nerror\n", output)
+
+
+    def test_live_window(self):
+        with (
+            unittest.mock.patch("sys.stdout", new_callable=io.StringIO) as output,
+            unittest.mock.patch("shutil.get_terminal_size", return_value=(6, 5)),
+        ):
+            self.assertEqual(av_scan.draw([b"old", b"abc\x1bde", "界界界".encode()], "scan", 3), 3)
+        self.assertEqual(output.getvalue(), "\033[3A\r\033[2Kscan\n\r\033[2Kabc?d\n\r\033[2K界界\n")
+
+    def test_both_reports_without_logs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for name, report in (
+                ("clamscan", "---- SCAN SUMMARY ----\nInfected files: 1"),
+                ("drweb-ctl", "Scanned objects: 2, threats found: 0."),
+            ):
+                scanner = pathlib.Path(directory) / name
+                scanner.write_text(f"#!/bin/sh\necho '/file: OK'\nprintf '%s' '{report}'\n")
+                scanner.chmod(0o700)
+            result = subprocess.run(
+                [sys.executable, av_scan.__file__, directory, "--engine", "both", "--no-log"],
+                env={"PATH": directory, "TERM": "linux"}, capture_output=True, text=True,
+            )
+            output, reports = result.stdout.split("=== Scan results ===")
+            self.assertNotIn("\033", output)
+            self.assertIn("/file: OK", output)
+            self.assertIn("Infected files: 1", reports)
+            self.assertIn("threats found: 0", reports)

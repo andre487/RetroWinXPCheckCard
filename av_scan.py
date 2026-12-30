@@ -1,7 +1,9 @@
 #!/usr/bin/python3
 import argparse
+import collections
 import contextlib
 import json
+import os
 import pathlib
 import select
 import shlex
@@ -10,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 CLAMAV = {
     "quick": ["--scan-archive=no", "--max-filesize=16M"],
@@ -33,54 +36,98 @@ def emit(data, log):
         log.write(data)
 
 
-def scan_output(stream, engine, log):
+def display_text(line, width):
+    # A filename can contain terminal controls or double-width characters.
+    text = line.decode(errors="replace")
+    result = []
+    for char in text:
+        if not char.isprintable():
+            char = "?"
+        width -= 2 if unicodedata.east_asian_width(char) in ("W", "F") else 1
+        if width < 0:
+            break
+        result.append(char)
+    return "".join(result)
+
+
+def draw(rows, status, previous):
+    columns, height = shutil.get_terminal_size()
+    count = min(8, max(0, height - 3))
+    lines = [status.encode(), *list(rows)[-count:]] if count else [status.encode()]
+    if previous:
+        sys.stdout.write(f"\033[{min(previous, max(1, height - 1))}A")
+    for line in lines:
+        print("\r\033[2K" + display_text(line, columns - 1))
+    sys.stdout.flush()
+    return len(lines)
+
+
+def scan_output(stream, engine, log, tail):
+    live = sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb"
     suffix = b": OK" if engine == "clamav" else b" - Ok"
-    start = time.monotonic()
-    next_report = start + 5
-    clean = reported = 0
+    start = next_report = time.monotonic()
+    clean = previous = 0
     last = ""
     pending = b""
     finished = False
     while not finished:
         if select.select([stream], [], [], max(0, next_report - time.monotonic()))[0]:
             chunk = stream.read1(65536)
-            *lines, pending = (pending + chunk).split(b"\n")
+            if chunk and log:
+                log.write(chunk)
+            data = pending + chunk
+            finished = not chunk
+            end = len(data) if finished else data.rfind(b"\n") + 1
+            complete, pending = data[:end], data[end:]
+            if complete and not live:
+                emit(complete if complete.endswith(b"\n") else complete + b"\n", None)
+            lines = complete.splitlines()
             for line in lines:
+                tail.append(line)
                 if line.startswith(b"/") and line.endswith(suffix):
                     clean += 1
                     last = line[:-len(suffix)].decode(errors="replace")
-                    if clean == 1:
-                        next_report = start
-                    if engine == "drweb" and log:
-                        log.write(line + b"\n")
-                else:
-                    emit(line + b"\n", log)
-            if not chunk:
-                if pending:
-                    emit(pending + b"\n", log)
-                finished = True
         now = time.monotonic()
-        if now >= next_report or (finished and clean != reported):
+        if now >= next_report or finished:
             status = f"[{engine} {int(now - start)}s] OK: {clean}"
-            if last:
-                status += f" | Last OK: {last!r}"
-            emit((status + "\n").encode(), log)
-            reported = clean
-            next_report = now + 5
+            if live:
+                previous = draw(tail, status, previous)
+            else:
+                if last:
+                    status += f" | Last OK: {last!r}"
+                emit((status + "\n").encode(), None)
+            next_report = now + (0.25 if live else 5)
 
 
-def run(command, log):
+def print_report(name, tail):
+    lines = list(tail)
+    for index in range(len(lines) - 1, -1, -1):
+        line = lines[index].strip()
+        if (name == "clamav" and line.strip(b"- ") == b"SCAN SUMMARY") or (
+            name == "drweb" and line.startswith(b"Scanned objects:")
+        ):
+            lines = lines[index:]
+            break
+    else:
+        print("No standard summary received. Last output:")
+        lines = lines[-3:]
+    for line in lines:
+        if line.strip():
+            print(display_text(line, len(line) * 2))
+
+
+def run(command, log, tail=None):
     header = "+ " + shlex.join(command)
     print(header, flush=True)
     try:
-        scanning = command[0] == "clamscan" or command[:2] == ["drweb-ctl", "scan"]
-        if log is None and not scanning:
+        if log is None and tail is None:
             return subprocess.run(command).returncode
         if log:
             log.write((header + "\n").encode())
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-            if scanning:
-                scan_output(proc.stdout, "clamav" if command[0] == "clamscan" else "drweb", log)
+            if tail is not None:
+                engine = "clamav" if command[0] == "clamscan" else "drweb"
+                scan_output(proc.stdout, engine, log, tail)
             else:
                 while chunk := proc.stdout.read1(65536):
                     emit(chunk, log)
@@ -171,6 +218,7 @@ def main():
         parser.error("--cure requires one writable NTFS partition under /mnt/nt. Check mount-nt --rw")
 
     results = {}
+    reports = {}
     update_failed = False
     for index, name in enumerate(selected, 1):
         scan = jobs[name]
@@ -192,10 +240,14 @@ def main():
                 if not writable_ntfs(path):
                     parser.error("Cannot confirm writable NTFS mount. Cure cancelled")
                 print(f"Dr.Web may modify infected files under {path}", flush=True)
-            results[name] = ("scan", run(scan, log))
+            reports[name] = collections.deque(maxlen=20)
+            results[name] = ("scan", run(scan, log, reports[name]))
 
+    print("\n=== Scan results ===")
     for name, (step, code) in results.items():
         print(f"{name}: {step}, exit code {code}")
+        if name in reports:
+            print_report(name, reports[name])
     if update_failed:
         return 2
     if len(results) == 1:
