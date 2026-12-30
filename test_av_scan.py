@@ -1,6 +1,8 @@
 import collections
+import contextlib
 import io
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -12,8 +14,17 @@ import av_scan
 
 
 class AntivirusTest(unittest.TestCase):
+    def setUp(self):
+        home = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(unittest.mock.patch.dict(os.environ, HOME=home))
+        self.home = pathlib.Path(home)
+
     def scan(self, *args, installed=("clamscan", "drweb-ctl"), codes=(0, 0)):
+        folder = self.home / "files"
+        folder.mkdir(exist_ok=True)
+        (folder / "test").touch()
         with (
+            contextlib.chdir(folder),
             unittest.mock.patch("sys.argv", ["av-scan", "--no-log", *args]),
             unittest.mock.patch("shutil.which", side_effect=installed.__contains__),
             unittest.mock.patch("av_scan.run", side_effect=codes) as run,
@@ -23,11 +34,10 @@ class AntivirusTest(unittest.TestCase):
 
     def test_auto_offline(self):
         status, commands = self.scan(".")
-        path = str(pathlib.Path.cwd())
         self.assertEqual(status, 0)
         self.assertEqual(commands, [
-            ["clamscan", "-r", path],
-            ["drweb-ctl", "scan", path],
+            ["clamscan", "--file-list=/dev/stdin"],
+            ["drweb-ctl", "scan", "--Stdin0"],
         ])
 
     def test_quick_clamav_only(self):
@@ -71,7 +81,7 @@ class AntivirusTest(unittest.TestCase):
             for flags in ([], ["--no-log"]):
                 result = subprocess.run(
                     [sys.executable, av_scan.__file__, directory, *flags],
-                    env={"PATH": directory}, capture_output=True, text=True,
+                    env={"HOME": str(self.home), "PATH": directory}, capture_output=True, text=True,
                 )
                 self.assertEqual(result.returncode, 1)
                 self.assertIn("clamav: scan, exit code 1", result.stdout)
@@ -81,7 +91,7 @@ class AntivirusTest(unittest.TestCase):
                 if flags:
                     self.assertNotIn("/tmp/av-scan-", result.stdout)
                     continue
-                log = pathlib.Path(result.stdout.splitlines()[0].removeprefix("clamav: "))
+                log = pathlib.Path(result.stdout.split("clamav: ", 1)[1].splitlines()[0])
                 self.addCleanup(log.unlink)
                 self.assertEqual(log.stat().st_mode & 0o777, 0o600)
                 self.assertIn("stdout-test\nstderr-test", log.read_text())
@@ -91,7 +101,7 @@ class AntivirusTest(unittest.TestCase):
         for profile, depth in (("quick", "1"), ("full", "16")):
             _, commands = self.scan(".", "--engine", "drweb", "--profile", profile)
             self.assertEqual(commands, [[
-                "drweb-ctl", "scan", str(pathlib.Path.cwd()),
+                "drweb-ctl", "scan", "--Stdin0",
                 "--ArchiveMaxLevel", depth, "--MailMaxLevel", depth,
                 "--ContainerMaxLevel", depth, "--PackerMaxLevel", depth,
             ]])
@@ -118,11 +128,11 @@ class AntivirusTest(unittest.TestCase):
         with unittest.mock.patch("av_scan.writable_ntfs", return_value=True):
             _, commands = self.scan(".", "--cure")
             self.assertEqual(commands, [[
-                "drweb-ctl", "scan", str(pathlib.Path.cwd()),
+                "drweb-ctl", "scan", "--Stdin0",
                 "--OnKnownVirus", "CURE", "--OnIncurable", "REPORT",
             ]])
             _, commands = self.scan(".", "--engine", "both", "--cure")
-            self.assertEqual(commands[0], ["clamscan", "-r", str(pathlib.Path.cwd())])
+            self.assertEqual(commands[0], ["clamscan", "--file-list=/dev/stdin"])
             self.assertIn("CURE", commands[1])
 
     def test_cure_requires_writable_mount_and_drweb(self):
@@ -201,10 +211,89 @@ class AntivirusTest(unittest.TestCase):
                 scanner.chmod(0o700)
             result = subprocess.run(
                 [sys.executable, av_scan.__file__, directory, "--engine", "both", "--no-log"],
-                env={"PATH": directory, "TERM": "linux"}, capture_output=True, text=True,
+                env={"HOME": str(self.home), "PATH": directory, "TERM": "linux"}, capture_output=True, text=True,
             )
             output, reports = result.stdout.split("=== Scan results ===")
             self.assertNotIn("\033", output)
             self.assertIn("/file: OK", output)
             self.assertIn("Infected files: 1", reports)
             self.assertIn("threats found: 0", reports)
+
+    def test_cache_and_manual_selection(self):
+        root = self.home / "disk"
+        root.mkdir()
+        first = root / "first file"
+        first.write_text("initial")
+        other = root / "тест"
+        other.touch()
+        listing = self.home / "list.txt"
+        seen = []
+
+        def scanner(command, log, tail, batch, remember):
+            separator = b"\0" if command[0] == "drweb-ctl" else b"\n"
+            paths = batch.read().split(separator)
+            self.assertEqual(paths.pop(), b"")
+            seen.extend(os.fsdecode(path) for path in paths)
+            for path in paths:
+                remember(path)
+            return 0
+
+        def check(expected, *flags):
+            seen.clear()
+            with (
+                unittest.mock.patch("sys.argv", ["av-scan", "--no-log", *flags]),
+                unittest.mock.patch("shutil.which", side_effect=["clamscan", "drweb-ctl", None]),
+                unittest.mock.patch("av_scan.run", side_effect=scanner),
+            ):
+                self.assertEqual(av_scan.main(), 0)
+            self.assertCountEqual(seen, [str(path) for path in expected])
+
+        check([first, other] * 2, str(root))
+        check([], str(root))
+        first.write_text("changed content")
+        check([first] * 2, str(root))
+        check([first, other] * 2, str(root), "--strict")
+        check([], str(root))
+        listing.write_bytes("тест\r\nтест\r\n".encode())
+        check([other] * 2, str(root), "--file-list", str(listing))
+        listing.write_text(str(first))
+        check([first] * 2, "--file-list", str(listing))
+        check([first, other] * 2, str(root), "--profile", "full")
+        listing.write_text("../list.txt")
+        with self.assertRaises(SystemExit):
+            check([], str(root), "--file-list", str(listing))
+
+    def test_interrupt_preserves_only_confirmed_files(self):
+        root = self.home / "disk"
+        root.mkdir()
+        for name in ("a", "b", "c"):
+            (root / name).write_text(name)
+        scanner = self.home / "clamscan"
+        scanner.write_text(
+            f"#!{sys.executable}\n"
+            "import sys\n"
+            "for path in sys.stdin:\n"
+            "    print(path.rstrip() + ': OK', flush=True)\n"
+        )
+        scanner.chmod(0o700)
+        args = [sys.executable, av_scan.__file__, str(root), "--no-log"]
+        env = {"HOME": str(self.home), "PATH": str(self.home)}
+        subprocess.run(args, env=env, check=True, capture_output=True)
+        scanner.write_text(
+            f"#!{sys.executable}\n"
+            "import os, signal, sys, time\n"
+            "a, b, c = sys.stdin.read().splitlines()\n"
+            "print(a + ': OK', flush=True)\n"
+            "print(b + ': Test FOUND', flush=True)\n"
+            "time.sleep(0.3)\n"
+            "os.kill(os.getppid(), signal.SIGINT)\n"
+        )
+        result = subprocess.run([*args, "--strict"], env=env, capture_output=True)
+        self.assertEqual(result.returncode, 130, result.stderr)
+        self.assertIn(b"Saved 1 confirmed", result.stderr)
+        scanner.write_text("#!/bin/sh\nwhile read -r f; do echo \"$f: OK\"; done\n")
+        result = subprocess.run(args, env=env, capture_output=True, check=True)
+        self.assertIn(b"selected 2, cached 1", result.stdout)
+        self.assertNotIn(b"/a: OK", result.stdout)
+        self.assertIn(b"/b: OK", result.stdout)
+        self.assertIn(b"/c: OK", result.stdout)
