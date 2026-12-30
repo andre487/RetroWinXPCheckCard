@@ -8,6 +8,8 @@ import pathlib
 import select
 import shlex
 import shutil
+import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -62,7 +64,7 @@ def draw(rows, status, previous):
     return len(lines)
 
 
-def scan_output(stream, engine, log, tail):
+def scan_output(stream, engine, log, tail, remember=None):
     live = sys.stdout.isatty() and os.environ.get("TERM", "dumb") != "dumb"
     suffix = b": OK" if engine == "clamav" else b" - Ok"
     start = next_report = time.monotonic()
@@ -86,7 +88,12 @@ def scan_output(stream, engine, log, tail):
                 tail.append(line)
                 if line.startswith(b"/") and line.endswith(suffix):
                     clean += 1
-                    last = line[:-len(suffix)].decode(errors="replace")
+                    raw = line[:-len(suffix)]
+                    last = raw.decode(errors="replace")
+                    if remember:
+                        remember(raw)
+                elif remember and engine == "clamav" and line.endswith(b": Empty file"):
+                    remember(line.removesuffix(b": Empty file"))
         now = time.monotonic()
         if now >= next_report or finished:
             status = f"[{engine} {int(now - start)}s] OK: {clean}"
@@ -116,7 +123,7 @@ def print_report(name, tail):
             print(display_text(line, len(line) * 2))
 
 
-def run(command, log, tail=None):
+def run(command, log, tail=None, batch=None, remember=None):
     header = "+ " + shlex.join(command)
     print(header, flush=True)
     try:
@@ -124,10 +131,10 @@ def run(command, log, tail=None):
             return subprocess.run(command).returncode
         if log:
             log.write((header + "\n").encode())
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        with subprocess.Popen(command, stdin=batch, stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
             if tail is not None:
                 engine = "clamav" if command[0] == "clamscan" else "drweb"
-                scan_output(proc.stdout, engine, log, tail)
+                scan_output(proc.stdout, engine, log, tail, remember)
             else:
                 while chunk := proc.stdout.read1(65536):
                     emit(chunk, log)
@@ -159,9 +166,129 @@ def writable_ntfs(path):
         return False
 
 
+def files(target, file_list, state):
+    if file_list:
+        with open(file_list, "rb") as source:
+            for number, raw in enumerate(source, 1):
+                name = os.fsdecode(raw.rstrip(b"\r\n"))
+                if not name:
+                    continue
+                path = (target or pathlib.Path.cwd()) / name
+                if (path.resolve() != path or not path.is_file()
+                        or (target and not path.is_relative_to(target))):
+                    raise ValueError(f"Invalid file at line {number}: {name!r}")
+                yield path
+    elif target.is_file():
+        yield target
+    else:
+        def fail(error):
+            raise error
+
+        for root, dirs, names in os.walk(target, onerror=fail):
+            if pathlib.Path(root) == state:
+                dirs.clear()
+                continue
+            for name in names:
+                path = pathlib.Path(root, name)
+                yield path
+
+
+def volume_id(path, device):
+    if shutil.which("findmnt"):
+        uuid = subprocess.check_output(
+            ["findmnt", "-nro", "UUID", "-T", str(path)]
+        ).strip()
+        if uuid:
+            return uuid
+    # Device numbers alone can be reused after a reboot.
+    return pathlib.Path("/proc/sys/kernel/random/boot_id").read_bytes().strip() + b":" + str(device).encode()
+
+
+def metadata(info):
+    return f"{info.st_ino}:{info.st_size}:{info.st_mtime_ns}:{info.st_ctime_ns}"
+
+
+def inventory(db, target, file_list, state):
+    db.execute("""CREATE TABLE IF NOT EXISTS clean (
+        path BLOB, volume BLOB, engine TEXT, profile TEXT, stamp TEXT,
+        PRIMARY KEY(path, volume, engine, profile)) WITHOUT ROWID""")
+    db.execute("CREATE TEMP TABLE files (path BLOB PRIMARY KEY, volume BLOB, stamp TEXT) WITHOUT ROWID")
+    volumes = {}
+    print("Indexing files...", flush=True)
+    for path in files(target, file_list, state):
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        raw = os.fsencode(path)
+        if b"\n" in raw or b"\r" in raw:
+            raise ValueError(f"Unsupported line break in path: {path!r}")
+        if info.st_dev not in volumes:
+            volumes[info.st_dev] = volume_id(path, info.st_dev)
+        db.execute("INSERT OR IGNORE INTO files VALUES (?, ?, ?)",
+                   (raw, volumes[info.st_dev], metadata(info)))
+    total = db.execute("SELECT count(*) FROM files").fetchone()[0]
+    if file_list and not total:
+        raise ValueError("Empty file list")
+    db.commit()
+    return total
+
+
+def scan_files(db, total, name, profile, command, log, tail):
+    scope = (name, profile)
+    separator = b"\n" if name == "clamav" else b"\0"
+    with tempfile.TemporaryFile() as batch:
+        count = 0
+        for path, in db.execute("""
+            SELECT path FROM files AS f WHERE NOT EXISTS (
+                SELECT 1 FROM clean AS c WHERE c.path=f.path AND c.volume=f.volume
+                AND c.engine=? AND c.profile=? AND c.stamp=f.stamp)
+        """, scope):
+            batch.write(path + separator)
+            count += 1
+        print(f"{name}: selected {count}, cached {total - count}", flush=True)
+        if not count:
+            return "no files selected", 0
+
+        saved = 0
+
+        def remember(path):
+            nonlocal saved
+            row = db.execute("SELECT volume, stamp FROM files WHERE path=?", (path,)).fetchone()
+            if not row:
+                return
+            volume, stamp = row
+            try:
+                info = os.lstat(path)
+            except OSError:
+                return
+            if metadata(info) == stamp:
+                db.execute("INSERT OR REPLACE INTO clean VALUES (?, ?, ?, ?, ?)",
+                           (path, volume, *scope, stamp))
+                saved += 1
+                if saved % 1000 == 0:
+                    db.commit()
+
+        batch.seek(0)
+        try:
+            code = run(command, log, tail, batch, remember)
+        except KeyboardInterrupt:
+            db.commit()
+            print(f"\nInterrupted. Saved {saved} confirmed results for {name}.", file=sys.stderr)
+            raise
+        db.commit()
+        return "scan", code
+
+
 def main():
-    parser = argparse.ArgumentParser(allow_abbrev=False, description="Scan files or boot records. Report only by default.")
-    parser.add_argument("path", help="File, directory or boot scan target")
+    parser = argparse.ArgumentParser(
+        allow_abbrev=False,
+        description="Scan files or boot records. Skip unchanged files indefinitely by default. "
+                    "Use --strict after signature updates.",
+    )
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--strict", action="store_true", help="Rescan all files and refresh cached results")
+    selection.add_argument("--file-list", metavar="FILE", help="Force a rescan of listed files, one per line")
+    parser.add_argument("path", nargs="?", help="File, directory or boot scan target")
     parser.add_argument(
         "--engine", choices=["auto", "clamav", "drweb", "both"], default="auto",
         help="Run installed scanners one at a time by default",
@@ -173,12 +300,18 @@ def main():
     parser.add_argument("--update", action="store_true", help="Update databases before scanning")
     parser.add_argument("--no-log", action="store_true", help="Do not save logs in /tmp")
     args = parser.parse_args()
+    if args.boot and (args.strict or args.file_list is not None):
+        parser.error("File selection options cannot be used with --boot")
+    if args.file_list == "":
+        parser.error("Specify a file list")
+    if args.path == "" or (not args.path and (not args.file_list or args.cure)):
+        parser.error("Specify a target")
     if args.cure:
         if args.boot or args.engine == "clamav":
             parser.error("--cure requires a Dr.Web file scan")
         if args.engine == "auto":
             args.engine = "drweb"
-    target = pathlib.Path(args.path)
+    target = pathlib.Path(args.path) if args.path else None
     if args.boot:
         if args.engine not in ("auto", "drweb"):
             parser.error("Boot scans require Dr.Web")
@@ -187,16 +320,18 @@ def main():
         args.engine = "drweb"
         jobs = {"drweb": ["drweb-ctl", "bootscan", args.path, "--Cure", "No"]}
     else:
-        if not args.path or not (target.is_file() or target.is_dir()):
+        if target and not (target.is_file() or target.is_dir()):
             parser.error("Specify an existing file or directory")
-        path = str(target.resolve())
-        if path == "/mnt/nt" and not any(p.is_mount() for p in target.iterdir()):
+        target = target.resolve() if target else None
+        if target == pathlib.Path("/mnt/nt") and not any(p.is_mount() for p in target.iterdir()):
             parser.error("No mounted partitions. Run mount-nt first")
+        if args.file_list and target and not target.is_dir():
+            parser.error("A file list requires a directory as its root")
         profile = args.profile or "standard"
         # Run ClamAV first because the Dr.Web engine stays resident after scanning.
         jobs = {
-            "clamav": ["clamscan", "-r", *CLAMAV[profile], path],
-            "drweb": ["drweb-ctl", "scan", path],
+            "clamav": ["clamscan", "--file-list=/dev/stdin", *CLAMAV[profile]],
+            "drweb": ["drweb-ctl", "scan", "--Stdin0"],
         }
         if profile != "standard":
             depth = "1" if profile == "quick" else "16"
@@ -214,9 +349,29 @@ def main():
             parser.error(f"{name} is not installed")
     if not selected:
         parser.error("No antivirus scanners available")
-    if args.cure and not writable_ntfs(path):
+    if args.cure and not writable_ntfs(str(target)):
         parser.error("--cure requires one writable NTFS partition under /mnt/nt. Check mount-nt --rw")
 
+    if args.boot:
+        return execute(args, selected, jobs, parser, None, 0, target)
+    state = pathlib.Path.home() / ".local/state/av-scan"
+    state.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(state / "files.sqlite3")) as db:
+        try:
+            total = inventory(db, target, args.file_list, state)
+            if args.strict or args.file_list or args.cure:
+                # Invalidate both queues before the first scanner can be interrupted.
+                db.executemany("""
+                    DELETE FROM clean WHERE engine=? AND profile=?
+                    AND (path, volume) IN (SELECT path, volume FROM files)
+                """, [(name, profile) for name in selected])
+                db.commit()
+        except ValueError as error:
+            parser.error(str(error))
+        return execute(args, selected, jobs, parser, db, total, target)
+
+
+def execute(args, selected, jobs, parser, db, total, target):
     results = {}
     reports = {}
     update_failed = False
@@ -237,11 +392,19 @@ def main():
                     results[name] = ("update failed, scan skipped", code)
                     continue
             if args.cure and name == "drweb":
-                if not writable_ntfs(path):
+                if not writable_ntfs(str(target)):
                     parser.error("Cannot confirm writable NTFS mount. Cure cancelled")
-                print(f"Dr.Web may modify infected files under {path}", flush=True)
+                print(f"Dr.Web may modify infected files under {target}", flush=True)
             reports[name] = collections.deque(maxlen=20)
-            results[name] = ("scan", run(scan, log, reports[name]))
+            if args.boot:
+                results[name] = ("scan", run(scan, log, reports[name]))
+            else:
+                results[name] = scan_files(
+                    db, total, name, args.profile or "standard",
+                    scan, log, reports[name],
+                )
+                if results[name][0] != "scan":
+                    del reports[name]
 
     print("\n=== Scan results ===")
     for name, (step, code) in results.items():
@@ -261,5 +424,5 @@ if __name__ == "__main__":
         sys.exit(main())
     except KeyboardInterrupt:
         sys.exit(130)
-    except OSError as error:
+    except (OSError, sqlite3.Error, subprocess.CalledProcessError) as error:
         sys.exit(str(error))

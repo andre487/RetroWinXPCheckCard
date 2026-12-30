@@ -466,6 +466,71 @@ av-scan "$DIR" --engine drweb --profile full --update
 av-scan "$DIR" --no-log
 ```
 
+#### Incremental scans and forced rescans
+
+By default, `av-scan` walks the directory tree and sends each scanner only
+new or changed regular files and files without a confirmed clean result.
+It compares the volume UUID, absolute path, inode, size, mtime and ctime.
+Without a UUID it uses the device number for the current boot only.
+The private SQLite database in `~/.local/state/av-scan/files.sqlite3`
+stores paths and metadata separately by scanner and profile, even with
+`--no-log`. Entries never expire. Boot scans bypass the database.
+
+**Metadata can be forged. Updating signatures does not invalidate cached
+results.** Use `--strict` to recheck everything under the target and refresh
+the cache. Profile limits still apply. Repair also forces a rescan.
+
+```sh
+av-scan "$DIR" --strict --update
+printf '%s\n' 'WINDOWS/explorer.exe' 'Program Files/Example/app.exe' > /tmp/recheck.txt
+av-scan "$DIR" --file-list /tmp/recheck.txt
+```
+
+Edit the list to match existing files. Use one unquoted UTF-8 path per
+line (LF or CRLF). Blank lines and duplicates are ignored. With a directory
+argument all paths must be inside it. Without one, relative paths start
+in the current directory. Repair requires an explicit target. Lists force
+a rescan of just those files and refresh their entries. Do not combine
+`--file-list` and `--strict`. Directory walks skip symlinks. Lists reject
+symlinks, directories and missing files. Paths containing CR or LF are unsupported.
+
+Press Ctrl+C to save confirmed results and exit with code 130. Results are
+also committed every 1,000 confirmations. Resume with the same target,
+engines and profile **without** `--strict`, `--file-list` or `--cure`.
+This checks all outstanding files in that scope. A repeated list forces
+every listed file again. An interrupted file or a finding is retried.
+If everything is cached, the engine is skipped and its status is zero.
+
+#### Transfer the cache to a rebuilt USB drive
+
+Before rewriting the USB drive, exit all `av-scan` processes normally or
+with Ctrl+C. Mount a **different trusted drive** at `/mnt/backup` and export
+the database. It contains filenames and cached verdicts. Keep it private.
+Use the same account for scanning and copying (normally root).
+
+```sh
+db="$HOME/.local/state/av-scan/files.sqlite3"
+mountpoint -q /mnt/backup && cp -i "$db" /mnt/backup/av-scan.sqlite3 &&
+    cmp "$db" /mnt/backup/av-scan.sqlite3 && sync
+```
+
+Wait for the command to succeed and unmount the backup drive before
+rewriting the rescue USB. Boot the new image, mount the backup drive at
+`/mnt/backup` again and restore **before the first file scan**.
+
+```sh
+db="$HOME/.local/state/av-scan/files.sqlite3"
+mountpoint -q /mnt/backup && test ! -e "$db" &&
+    install -D -m 600 /mnt/backup/av-scan.sqlite3 "$db" &&
+    cmp /mnt/backup/av-scan.sqlite3 "$db" && sync
+```
+
+The restore skips an existing database and does not merge entries.
+Use only your own trusted backup. Reuse the same mount paths, engines and
+profiles for cache hits. If in doubt, run `av-scan "$DIR" --strict --update`.
+
+#### Scanner output and logs
+
 From the repository root, run `./demo-av-scan.sh` to preview both scanners' output in about ten seconds using simulated data. No antivirus is required.
 
 In an interactive terminal, `av-scan` refreshes up to eight lines of scanner
@@ -661,7 +726,7 @@ dd if=/dev/sda1 bs=512 count=1 | clamscan -
 
 ### Recursive directory scans
 
-The native commands below show how `av-scan` implements each profile. These commands report findings without
+These direct commands use the same profile options and bypass the cache. These commands report findings without
 deleting or curing files. Quick scans reduce coverage. Full scans raise
 limits and may take considerable time and swap. Some files may still
 remain unpacked or unexamined.
