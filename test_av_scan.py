@@ -4,6 +4,7 @@ import io
 import json
 import os
 import pathlib
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -229,10 +230,11 @@ class AntivirusTest(unittest.TestCase):
         listing = self.home / "list.txt"
         seen = []
 
-        def scanner(command, log, tail, batch, remember):
+        def scanner(command, log, tail, batch, remember, total):
             separator = b"\0" if command[0] == "drweb-ctl" else b"\n"
             paths = batch.read().split(separator)
             self.assertEqual(paths.pop(), b"")
+            self.assertEqual(len(paths), total)
             seen.extend(os.fsdecode(path) for path in paths)
             for path in paths:
                 remember(path)
@@ -258,7 +260,15 @@ class AntivirusTest(unittest.TestCase):
         check([other] * 2, str(root), "--file-list", str(listing))
         listing.write_text(str(first))
         check([first] * 2, "--file-list", str(listing))
-        check([first, other] * 2, str(root), "--profile", "full")
+        check([], str(root), "--profile", "full")
+        archive = root / "example.ZIP"
+        archive.touch()
+        check([archive] * 2, str(root), "--profile", "quick")
+        check([archive] * 2, str(root), "--profile", "full")
+        check([], str(root), "--profile", "full")
+        check([], str(root))
+        check([first, other, archive] * 2, str(root), "--strict")
+        check([archive] * 2, str(root), "--profile", "full")
         listing.write_text("../list.txt")
         with self.assertRaises(SystemExit):
             check([], str(root), "--file-list", str(listing))
@@ -294,6 +304,75 @@ class AntivirusTest(unittest.TestCase):
         scanner.write_text("#!/bin/sh\nwhile read -r f; do echo \"$f: OK\"; done\n")
         result = subprocess.run(args, env=env, capture_output=True, check=True)
         self.assertIn(b"selected 2, cached 1", result.stdout)
+        self.assertIn(b"2/2 (100%)", result.stdout)
         self.assertNotIn(b"/a: OK", result.stdout)
         self.assertIn(b"/b: OK", result.stdout)
         self.assertIn(b"/c: OK", result.stdout)
+
+    def test_drweb_label_matching(self):
+        db = sqlite3.connect(":memory:")
+        self.addCleanup(db.close)
+        db.execute("CREATE TABLE files (path BLOB PRIMARY KEY)")
+        names = [b"/file", b"/file - data", b"/file - data (ZIP)", "/тест 1.exe".encode()]
+        db.executemany("INSERT INTO files VALUES (?)", [(name,) for name in names])
+        for name in names:
+            for suffix in (
+                b"", b" (MAIL) ", b" (JS-HTML) ", b" [unknown v2] {new label} ",
+                b" (GZIP) (ZIP) ", b" future-label-123 ",
+            ):
+                with self.subTest(name=name, suffix=suffix):
+                    self.assertEqual(av_scan.drweb_path(db, name + suffix), name)
+        for reported in (b"/file2 (ZIP) ", b"/file data/child", b"/other"):
+            self.assertIsNone(av_scan.drweb_path(db, reported))
+
+    def test_full_twice_with_drweb_labels(self):
+        root = self.home / "disk"
+        root.mkdir()
+        names = ["test.ZIP", "test (1).exe", "mail.eml", "data.dat", "page.html"]
+        for name in names:
+            (root / name).touch()
+        scanner = self.home / "drweb-ctl"
+        scanner.write_text(
+            f"#!{sys.executable}\n"
+            "import pathlib, sys\n"
+            "for path in sys.stdin.read().split('\\0')[:-1]:\n"
+            "    label = {'.ZIP': ' (ZIP) ', '.exe': ' (new packer) [PE] ', "
+            "'.eml': ' (MAIL) ', '.dat': ' (GZIP) ', '.html': ' (JS-HTML) '}.get(pathlib.Path(path).suffix, '')\n"
+            "    print(path + label + ' - Ok')\n"
+            "    print(path + label + ' - Ok')\n"
+        )
+        scanner.chmod(0o700)
+
+        def scan(*flags):
+            return subprocess.run(
+                [sys.executable, av_scan.__file__, str(root), "--no-log", "--profile", "full", *flags],
+                env={"HOME": str(self.home), "PATH": str(self.home)},
+                capture_output=True, check=True, text=True,
+            ).stdout
+
+        first = scan()
+        self.assertIn("5/5 (100%)", first)
+        self.assertIn("saved 5/5", first)
+        self.assertIn("selected 0, cached 5", scan())
+        (root / "data.dat").write_text("changed")
+        self.assertIn("selected 1, cached 4 (profile: full) metadata changed: 1", scan())
+        self.assertIn("selected 5, cached 0", scan("--strict"))
+
+    def test_incomplete_progress(self):
+        root = self.home / "disk"
+        root.mkdir()
+        for name in ("a", "b", "c"):
+            (root / name).touch()
+        scanner = self.home / "clamscan"
+        scanner.write_text(
+            "#!/bin/sh\nread -r a; read -r b; read -r c\n"
+            'echo "$a: OK"\necho "$a: OK"\necho "$b: Test FOUND"\nexit 1\n'
+        )
+        scanner.chmod(0o700)
+        result = subprocess.run(
+            [sys.executable, av_scan.__file__, str(root), "--no-log"],
+            env={"HOME": str(self.home), "PATH": str(self.home)}, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("2/3 (66%)", result.stdout)
+        self.assertIn("saved 1/3", result.stdout)

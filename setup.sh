@@ -24,9 +24,12 @@ echo 'LABEL=NTRESCUE / ext4 defaults,noatime 0 1' > /etc/fstab
 truncate -s0 /etc/machine-id
 echo 'LANG=C.UTF-8' > /etc/default/locale
 mkdir /mnt/nt
-mkdir -p /etc/systemd/system/getty@tty1.service.d
-cat > /etc/systemd/system/getty@tty1.service.d/login.conf <<'END'
+for tty in tty{1..6}; do
+    dir="/etc/systemd/system/getty@$tty.service.d"
+    mkdir -p "$dir"
+    cat > "$dir/login.conf" <<'END'
 [Service]
 ExecStart=
 ExecStart=-/sbin/agetty --autologin root --noclear %I linux
 END
+done

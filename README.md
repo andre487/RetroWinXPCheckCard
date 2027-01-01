@@ -7,7 +7,7 @@ Debian 12 i386 with a non-PAE 686 kernel, legacy BIOS, MBR and GRUB 2
 for i386-pc. The ext4 system runs directly from USB and saves changes.
 Run `mount-nt` to mount NTFS partitions on demand. It skips FAT and BitLocker.
 
-**The first console logs in as root automatically.** Anyone with the USB
+**Local consoles tty1–tty6 log in as root automatically.** Anyone with the USB
 drive can read its files, including the Dr.Web key if present.
 
 ## Prebuilt image
@@ -262,6 +262,24 @@ surface scan `badblocks -sv /dev/sda` can take hours. Back up first,
 unmount partitions and verify the device name. Skip this test if the drive
 already reports read errors. Do not add `-w` or `-n`.
 
+### Midnight Commander and the mouse
+
+Run `mc` directly on the Linux console. Press Tab to switch panels and F10
+to quit. GPM starts automatically and uses `/dev/input/mice`. Check
+`systemctl status gpm` if the mouse or TrackPoint does not respond.
+Use `mc -d` to disable mouse handling for that session.
+
+Leave a scan running in tmux on tty1. Press `Alt+F2` and run `mc` directly
+on tty2 for mouse support. Return with `Alt+F1`. Use `Alt+F1` through
+`Alt+F6` to switch consoles without interrupting the scan.
+
+On the Linux console, clicks inside tmux may select text instead of
+activating MC controls. Setting `mouse on` alone does not connect tmux
+to GPM. Exit MC and run `tty` to check for a local console (`/dev/tty2`)
+or a pseudo-terminal (`/dev/pts/…`). If clicks fail on a local console,
+try `systemctl restart gpm && mc` and check the mouse handlers with
+`grep -E 'Name=|Handlers=' /proc/bus/input/devices`.
+
 ### Long scans in tmux
 
 Run `tmux new -s scan` and start the scan inside the session. Press `Ctrl+B`,
@@ -476,6 +494,17 @@ The private SQLite database in `~/.local/state/av-scan/files.sqlite3`
 stores paths and metadata separately by scanner and profile, even with
 `--no-log`. Entries never expire. Boot scans bypass the database.
 
+Both engines reuse results across profiles. When increasing depth
+(`quick` → `standard` → `full`), only unchanged files with recognized
+archive extensions such as `.zip`, `.rar`, `.7z`, `.cab` or `.tar.gz`
+are rechecked, ignoring case. New and changed files are always selected.
+Engines never share results. Forced scans reset all depths for the selected
+files and engines.
+
+**This shortcut can miss threats.** Renamed archives, self-extracting
+executables, embedded content and files subject to lower profile limits
+can be skipped. Use `--strict --profile full` for a fresh full-profile check.
+
 **Metadata can be forged. Updating signatures does not invalidate cached
 results.** Use `--strict` to recheck everything under the target and refresh
 the cache. Profile limits still apply. Repair also forces a rescan.
@@ -534,7 +563,13 @@ profiles for cache hits. If in doubt, run `av-scan "$DIR" --strict --update`.
 From the repository root, run `./demo-av-scan.sh` to preview both scanners' output in about ten seconds using simulated data. No antivirus is required.
 
 In an interactive terminal, `av-scan` refreshes up to eight lines of scanner
-output below the elapsed time and `OK` count. Long lines are clipped.
+output below the elapsed time, progress (e.g. `12/48 (25%)`) and `OK` count.
+The denominator is the current engine's queue, excluding cache hits.
+`selected` and `cached` show the split and the reasons for selection.
+Only distinct queued paths with recognizable reports advance progress.
+Missing reports may leave it below 100%. The saved count covers clean
+results only. Dr.Web labels are matched against known paths regardless
+of extension or label text. Long lines are clipped.
 The count can stay at zero while databases load. With redirected output
 or `TERM=dumb`, the full stream scrolls with progress every five seconds.
 Both scanners now log clean paths too.

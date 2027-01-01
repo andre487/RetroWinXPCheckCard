@@ -12,8 +12,9 @@ RUN sed -i 's/^Components: main$/Components: main non-free-firmware/' /etc/apt/s
     python3 ethtool iputils-ping systemd-resolved firmware-amd-graphics wireless-regdb && \
     apt-get clean
 RUN DEBIAN_FRONTEND=noninteractive apt-get -o Acquire::https::CaInfo=/host-ca install -y --no-install-recommends \
-    less nano vim tmux htop file fdisk dmidecode lshw lm-sensors lsscsi \
-    curl bind9-dnsutils traceroute mtr-tiny tcpdump iperf3 && apt-get clean
+    less nano vim tmux mc gpm htop file fdisk dmidecode lshw lm-sensors lsscsi \
+    curl bind9-dnsutils traceroute mtr-tiny tcpdump iperf3 && \
+    mc --version | grep -q 'mouse support.*Linux console' && systemctl is-enabled gpm && apt-get clean
 RUN curl -fsS --cacert /host-ca https://www.hdsentinel.com/hdslin/hdsentinel-019b.gz -o /tmp/hdsentinel.gz && \
     echo '2cf5ed4c407603344370fe50f00cedaa261363688326a1dc960dbed2d77d8634  /tmp/hdsentinel.gz' | sha256sum -c - && \
     gzip -dc /tmp/hdsentinel.gz > /usr/local/bin/hdsentinel && chmod 755 /usr/local/bin/hdsentinel && \
